@@ -198,6 +198,13 @@ class StartupCheckpoint:
                         ret = ((ep - decision_price) / ep * 100
                                if direction == 'BEARISH'
                                else (decision_price - ep) / ep * 100)
+                        entry_d = conn.execute(
+                            "SELECT entry_date FROM trades WHERE id = ?", (position_id,)
+                        ).fetchone()
+                        from trading_config import get_trade_cost_pct
+                        ret = round(ret - get_trade_cost_pct(
+                            entry_d[0] if entry_d else "",
+                            datetime.now().strftime('%Y-%m-%d')), 2)
                         trade_status = 'WON' if ret > 0 else 'LOST'
                     else:
                         ret          = 0.0

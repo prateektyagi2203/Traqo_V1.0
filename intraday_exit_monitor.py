@@ -16,7 +16,7 @@ Triple-AND Exit Rule:
 import logging
 from datetime import datetime, time
 from typing import Dict, List, Optional
-import yfinance as yf
+import market_data as md
 
 log = logging.getLogger("intraday_exit_monitor")
 
@@ -113,7 +113,7 @@ def check_intraday_early_exit(
         # Condition 2: Price check — current price vs entry
         try:
             yf_sym = ticker if (".NS" in ticker or ".BO" in ticker or ticker.startswith("^")) else f"{ticker}.NS"
-            df = yf.download(yf_sym, period="1d", progress=False, multi_level_index=False)
+            df = md.download(yf_sym, period="1d", progress=False, multi_level_index=False)
             if df is None or len(df) == 0:
                 continue
             current_price = float(df["Close"].iloc[-1])

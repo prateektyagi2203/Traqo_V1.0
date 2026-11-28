@@ -1,0 +1,11 @@
+[Unit]
+Description=Traqo SQLite backup (keeps 30 days)
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/traqo
+Environment=TZ=Asia/Kolkata
+ExecStart=/bin/bash -c 'mkdir -p backups && f=backups/paper_trades_$(date +%%F).db && /usr/bin/flock -w 600 /tmp/traqo.lock sqlite3 paper_trades/paper_trades.db ".backup $f" && gzip -f "$f" && find backups -name "paper_trades_*.db.gz" -mtime +30 -delete'
+Nice=19
+IOSchedulingClass=idle

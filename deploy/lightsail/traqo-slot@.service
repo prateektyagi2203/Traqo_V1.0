@@ -1,0 +1,24 @@
+[Unit]
+Description=Traqo BTST slot %I
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/traqo
+Environment=TZ=Asia/Kolkata PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8 TRAQO_LOCK_FILE=/tmp/traqo.lock
+EnvironmentFile=-/opt/traqo/.env
+# flock serialises slots with each other and with manual exits from the API.
+ExecStart=/usr/bin/flock -w 600 /tmp/traqo.lock /opt/traqo/.venv/bin/python paper_trader.py slot %I
+StandardOutput=append:/opt/traqo/paper_trades/scheduler.log
+StandardError=append:/opt/traqo/paper_trades/scheduler.log
+TimeoutStartSec=30min
+# Co-hosted with the Arbitrage bot on a 2 GB box: yield CPU/IO, cap RAM, die first under pressure.
+Nice=19
+CPUWeight=20
+IOSchedulingClass=idle
+MemoryHigh=1300M
+MemoryMax=1700M
+MemorySwapMax=1G
+OOMScoreAdjust=1000

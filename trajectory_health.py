@@ -496,16 +496,17 @@ def _batch_fetch_prices(tickers: list) -> dict:
     """
     prices = {}
     try:
-        import yfinance as yf
+        import market_data as md
+        md.prefetch_quotes(tickers)
         for ticker in tickers:
             try:
-                df = yf.download(ticker, period="5d", progress=False, interval="1d", multi_level_index=False)
+                df = md.download(ticker, period="5d", progress=False, interval="1d", multi_level_index=False)
                 if df is not None and not df.empty:
                     prices[ticker] = float(df["Close"].iloc[-1])
             except Exception as e:
                 log.debug(f"Price fetch failed for {ticker}: {e}")
     except ImportError:
-        log.warning("yfinance not available — cannot fetch prices")
+        log.warning("market_data not available — cannot fetch prices")
     return prices
 
 

@@ -1,0 +1,10 @@
+# Copy to ~/Arbitrage-Bot/deploy/Caddyfile.local. First block = Arbitrage's original Caddyfile, unchanged.
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy app:8000
+}
+
+traqo.ptlabs.in {
+	encode gzip
+	reverse_proxy host.docker.internal:8530
+}

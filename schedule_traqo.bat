@@ -1,43 +1,33 @@
 @echo off
 :: schedule_traqo.bat
-:: Registers two Windows Task Scheduler tasks for Traqo:
-::   1. traqo_monitor  — runs daily at 08:00 AM (before market open)
-::   2. traqo_scan     — runs daily at 16:30 PM (after NSE close at 15:30)
-::
-:: Run this ONCE as Administrator.  To remove, run unschedule_traqo.bat.
+:: Registers the BTST Core hourly production schedule (weekdays, IST):
+::   traqo_0920 - 09:20  monitor: gap-down exits, SL/target on prior entries, warm FYERS cache
+::   traqo_1245 - 12:45  same-day exits, scan, enter core patterns (cumulative cap 2)
+::   traqo_1345 - 13:45  same-day exits, scan, enter (cumulative cap 4)
+::   traqo_1445 - 14:45  same-day exits, scan, enter (cumulative cap 6)
+::   traqo_1510 - 15:10  exit expiring trades, re-validate today's entries, fill leftover slots
+:: Removes the legacy tasks. Run this ONCE as Administrator.
 
 setlocal
 set PROJECT_DIR=%~dp0
-set VENV_PYTHON=%PROJECT_DIR%.venv\Scripts\python.exe
-set TRADER_SCRIPT=%PROJECT_DIR%paper_trader.py
 
 echo.
-echo =========================================================
-echo  Traqo Task Scheduler Setup
-echo =========================================================
-echo  Project dir : %PROJECT_DIR%
-echo  Python      : %VENV_PYTHON%
-echo =========================================================
+echo  Traqo Task Scheduler Setup  (project: %PROJECT_DIR%)
 echo.
 
-:: ── Task 1: Daily monitor at 08:00 ──────────────────────────────────────────
-schtasks /create /tn "traqo_monitor" /tr "\"%VENV_PYTHON%\" \"%TRADER_SCRIPT%\" monitor" /sc daily /st 08:00 /f /rl highest
-if %ERRORLEVEL% neq 0 (
-    echo [ERROR] Failed to create traqo_monitor task.
-) else (
-    echo [OK] traqo_monitor registered — runs daily at 08:00
+for %%T in (traqo_monitor traqo_scan PaperTrader_Daily Traqo_Paper_Trader_Run traqo_morning traqo_run) do (
+    schtasks /delete /tn "%%T" /f >nul 2>&1 && echo [OK] removed legacy task %%T
 )
 
-:: ── Task 2: Daily scan at 16:30 ─────────────────────────────────────────────
-schtasks /create /tn "traqo_scan" /tr "\"%VENV_PYTHON%\" \"%TRADER_SCRIPT%\" scan" /sc daily /st 16:30 /f /rl highest
-if %ERRORLEVEL% neq 0 (
-    echo [ERROR] Failed to create traqo_scan task.
-) else (
-    echo [OK] traqo_scan registered — runs daily at 16:30
-)
-
+for %%S in (09:20 12:45 13:45 14:45 15:10) do call :add %%S
 echo.
-echo Done. Verify with:  schtasks /query /tn traqo_monitor
-echo                     schtasks /query /tn traqo_scan
-echo.
+echo Verify with:  schtasks /query /fo table ^| findstr traqo_
 endlocal
+goto :eof
+
+:add
+set SLOT=%1
+set NAME=traqo_%SLOT::=%
+schtasks /create /tn "%NAME%" /tr "\"%PROJECT_DIR%run_paper_trader.bat\" slot %SLOT%" /sc weekly /d MON,TUE,WED,THU,FRI /st %SLOT% /f /rl highest
+if %ERRORLEVEL% neq 0 (echo [ERROR] Failed to create %NAME%) else (echo [OK] %NAME% - weekdays %SLOT%)
+goto :eof

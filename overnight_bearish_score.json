@@ -1,19 +1,19 @@
 {
   "score": 10,
-  "timestamp": "2026-06-25T10:00:12.680542",
+  "timestamp": "2026-11-28T12:27:14.689539",
   "details": {
     "components": {
-      "ES": 16,
-      "VIX": 3,
-      "DXY": 16,
-      "WTI": 17,
+      "ES": 5,
+      "VIX": 5,
+      "DXY": 13,
+      "WTI": 13,
       "NIK": 0,
-      "HSI": 16,
-      "ASX": 12,
-      "NSE": 12,
-      "IVIX": 3
+      "HSI": 0,
+      "ASX": 7,
+      "NSE": 26,
+      "IVIX": 2
     },
-    "timestamp": "2026-06-25T10:00:12.680542",
+    "timestamp": "2026-11-28T12:27:14.689539",
     "final_score": 10
   }
 }

@@ -21,6 +21,7 @@ Change log:
   2026-03-XX  OOS retest on 17 untested patterns — 4 promotions
   2026-02-24  Initial production config based on OOS diagnostics
 """
+from datetime import date as _date
 
 # ============================================================
 # ITEM 1: TIMEFRAME FILTER
@@ -199,9 +200,11 @@ PATTERN_BULL_REGIME_ONLY = {
 # If a horizon is not listed, falls back to the flat WHITELISTED_PATTERNS.
 HORIZON_PATTERN_WHITELIST = {
     "BTST_1d": {
-        # Fast reversal patterns that resolve in 1 day
-        "hammer", "bullish_kicker", "belt_hold_bullish",
-        "harami_cross", "homing_pigeon",
+        # Fast reversal patterns that resolve in 1 day.
+        # Rebuilt from closed-trade analysis: hammer, belt_hold_bullish and
+        # homing_pigeon were net losers on BTST and are removed.
+        "bullish_kicker", "harami_cross", "bullish_counterattack",
+        "stick_sandwich", "three_inside_up", "matching_low",
     },
     "Swing_3d": {
         # Short swing — classic reversal & continuation
@@ -291,23 +294,151 @@ DISABLED_HORIZONS = frozenset()  # 25d fully removed from scope — not relevant
 # Legacy constant kept for backward-compat imports; DO NOT use in new code.
 SLIPPAGE_COMMISSION_PCT = 0.25   # kept for old imports — equals delivery cost
 
-COST_DELIVERY_PCT = 0.25   # overnight / multi-day hold (BTST, Swing 3/5/10d)
+COST_DELIVERY_PCT = 0.25   # legacy flat delivery cost (used when COST_MODEL == "flat")
 COST_INTRADAY_PCT = 0.07   # same-day open+close (SHORT_1d)
 
+# Broker cost model: "zerodha" | "fyers" | "flat" (legacy COST_DELIVERY_PCT)
+COST_MODEL = "zerodha"
 
-def get_trade_cost_pct(entry_date_str: str, exit_date_str: str) -> float:
-    """Return the correct round-trip cost % for a closed trade.
+# Statutory charges (same at every broker)
+STT_DELIVERY_PCT = 0.10              # % on buy and sell value
+STAMP_DELIVERY_PCT = 0.015           # % on buy value only
+SEBI_PER_CRORE = 10.01               # ₹10 SEBI + ₹0.01 IPFT per crore, both sides
+GST_PCT = 18.0                       # on brokerage + exchange + SEBI + DP
 
-    Args:
-        entry_date_str: ISO date string of entry (e.g. '2026-06-26')
-        exit_date_str:  ISO date string of exit
+# Broker-specific delivery charges (membership/subscription fees excluded)
+BROKER_CHARGES = {
+    "fyers":   {"brokerage_flat": 15.0, "brokerage_pct": 0.30,
+                "dp_charge": 12.50, "exchange_pct": 0.00307},
+    "zerodha": {"brokerage_flat": 0.0, "brokerage_pct": 0.0,
+                "dp_charge": 13.50, "exchange_pct": 0.00297},  # verify DP on zerodha.com/charges
+}
 
-    Returns:
-        0.07 if same-day (intraday), else 0.25 (delivery)
+
+def delivery_charges(buy_value: float, sell_value: float, broker: str = None) -> float:
+    """Total ₹ charges for one equity-delivery round trip at `broker`."""
+    b = BROKER_CHARGES[broker or COST_MODEL]
+    brokerage = (min(b["brokerage_flat"], buy_value * b["brokerage_pct"] / 100)
+                 + min(b["brokerage_flat"], sell_value * b["brokerage_pct"] / 100))
+    stt = (buy_value + sell_value) * STT_DELIVERY_PCT / 100
+    exchange = (buy_value + sell_value) * b["exchange_pct"] / 100
+    stamp = buy_value * STAMP_DELIVERY_PCT / 100
+    sebi = (buy_value + sell_value) * SEBI_PER_CRORE / 1e7
+    gst = (brokerage + exchange + sebi + b["dp_charge"]) * GST_PCT / 100
+    return brokerage + stt + exchange + stamp + sebi + b["dp_charge"] + gst
+
+
+def fyers_delivery_charges(buy_value: float, sell_value: float) -> float:
+    return delivery_charges(buy_value, sell_value, "fyers")
+
+
+def delivery_cost_pct(position_value: float, broker: str = None) -> float:
+    """Round-trip delivery cost as % of position value (flat price assumed)."""
+    if position_value <= 0:
+        return COST_DELIVERY_PCT
+    return delivery_charges(position_value, position_value, broker) / position_value * 100
+
+
+def get_trade_cost_pct(entry_date_str: str, exit_date_str: str,
+                       position_value: float = None) -> float:
+    """Return the round-trip cost % for a closed trade.
+
+    Same-day exits use COST_INTRADAY_PCT. Overnight holds use the broker
+    delivery model (COST_MODEL) at `position_value` (default
+    PROD_POSITION_SIZE), or the legacy flat COST_DELIVERY_PCT.
     """
     if entry_date_str and exit_date_str and entry_date_str == exit_date_str:
         return COST_INTRADAY_PCT
+    if COST_MODEL in BROKER_CHARGES:
+        return round(delivery_cost_pct(position_value or PROD_POSITION_SIZE), 4)
     return COST_DELIVERY_PCT
+
+
+# ============================================================
+# PRODUCTION PROFILE — "BTST Core"
+# ============================================================
+# Derived from closed-trade analysis (254 trades, walk-forward stable).
+# With Zerodha costs + 0.1% slippage at ₹50K: PF ~1.27 overall, ~1.7 on
+# PROD_CORE_PATTERNS. When enabled, only signals matching this profile become
+# real trades; everything else is tracked as a shadow trade so the RAG
+# feedback loop keeps learning.
+PRODUCTION_PROFILE_ENABLED = True
+PROD_HORIZONS = {"BTST_1d"}                 # Swing 3/5/10d and SHORT_1d → shadow only
+PROD_MIN_CONFIDENCE = "HIGH"
+PROD_ALLOWED_REGIMES = {"neutral"}          # entry_regime from trend_short
+PROD_ALLOWED_TIER_PREFIXES = ("tier_1", "tier_2")
+PROD_BLOCKED_SECTORS = {"energy", "fmcg"}
+# Hybrid pattern rule: core-pattern signals get full size and rank first;
+# other signals get reduced size; blocked patterns are never traded.
+PROD_CORE_PATTERNS = HORIZON_PATTERN_WHITELIST["BTST_1d"]
+PROD_BLOCKED_PATTERNS = {"hammer", "belt_hold_bullish", "homing_pigeon"}
+PROD_CAPITAL = 300_000                      # ₹3L deployed
+PROD_MAX_TRADES_PER_DAY = 6                 # cap, not a quota — best N by rank
+PROD_POSITION_SIZE = 50_000                 # ₹ per core-pattern trade
+PROD_REDUCED_POSITION_SIZE = 25_000         # ₹ per non-core trade
+PROD_RAMP_POSITION_SIZE = 25_000            # ₹ cap per trade during initial live ramp
+PROD_RAMP_TRADES = 15                       # live trades at ramp size before full size
+PROD_GAP_EXIT_PCT = 2.0                     # exit at open if it gaps ≥ 2% below entry
+PROD_SLIPPAGE_PCT = 0.10                    # stress assumption for reporting only
+PROD_AUTO_APPROVE = True                    # run() enters qualifying signals without manual approval
+
+# Kill-switch — blocks NEW entries (open positions still exit normally)
+KILL_SWITCH_ROLLING_N = 50                  # rolling window of closed prod trades
+KILL_SWITCH_MIN_PF = 1.10                   # trip if rolling PF falls below
+KILL_SWITCH_MIN_TRADES = 20                 # need this many trades before PF test applies
+KILL_SWITCH_MAX_DD_PCT = 10.0               # trip if equity drawdown on PROD_CAPITAL exceeds
+KILL_SWITCH_FILE = "paper_trades/KILL_SWITCH"  # create this file to stop entries manually
+
+# ============================================================
+# BROKERS — FYERS for market data, Zerodha (Kite) for execution
+# ============================================================
+EXECUTION_MODE = "PAPER"                    # "PAPER" = DB only; "LIVE" = place Kite orders
+DATA_BROKER = "fyers"                       # "fyers" = fail-closed FYERS data; "yahoo" = dev-only override
+EXEC_BROKER = "zerodha"
+# FYERS Standard (free) Data API limits are 5/s, 50/min, 5,000/day; exceeding the
+# per-minute limit >3 times in a day blocks the account until the next day.
+FYERS_MAX_REQ_PER_SEC = 4
+FYERS_MAX_REQ_PER_MIN = 45
+FYERS_MAX_REQ_PER_DAY = 4500
+FYERS_QUOTE_TTL_SEC = 600                   # one batched quote snapshot serves a whole scan
+FYERS_TOKEN_FILE = "secrets/fyers_token.json"
+MARKET_CACHE_DIR = "market_cache"           # completed daily candles, fetched once per day
+SCAN_TIME_IST = "15:10"                     # BTST scan; orders must fill before 15:30
+ENTRY_CUTOFF_IST = "15:25"                  # no new entry orders after this
+# Hourly schedule (weekdays IST). 09:20 = monitor only (gap-down exits, SL/target, cache warm).
+# Scan slots enter trades up to a CUMULATIVE daily budget; unused slots roll forward.
+PROD_MONITOR_TIME = "09:20"
+PROD_SCAN_SLOTS = {"12:45": 2, "13:45": 4, "14:45": 6, "15:10": 6}
+PROD_CORE_ONLY_BEFORE = "13:45"             # earlier slots enter core-pattern signals only
+PROD_FINAL_SLOT = "15:10"                   # expiries, pattern re-validation, overflow → shadow
+SLOT_GRACE_MIN = 15                         # a slot with no successful run this long after its time = missed
+# NSE trading holidays (update every January from the NSE circular)
+NSE_HOLIDAYS = {
+    _date(2026, 1, 26), _date(2026, 3, 10), _date(2026, 3, 30),
+    _date(2026, 4, 2), _date(2026, 4, 3), _date(2026, 4, 14),
+    _date(2026, 5, 1), _date(2026, 5, 25), _date(2026, 6, 5),
+    _date(2026, 7, 6), _date(2026, 8, 15), _date(2026, 8, 16),
+    _date(2026, 10, 2), _date(2026, 10, 20), _date(2026, 11, 9),
+    _date(2026, 11, 10), _date(2026, 11, 30), _date(2026, 12, 25),
+}
+
+
+def is_trading_day(d) -> bool:
+    return d.weekday() < 5 and d not in NSE_HOLIDAYS
+
+
+# Go-live gate (paper → live), shown on the PWA Go-Live Gate page
+GATE_MIN_TRADES = 15
+GATE_MIN_PF = 1.2
+GATE_MIN_DAYS = 10                          # trading days of paper phase
+KITE_TOKEN_FILE = "secrets/kite_token.json"  # written by the PWA Kite login callback
+# Web API / PWA (traqo_api.py)
+WEB_API_PORT = 8530
+WEB_DB_FILE = "paper_trades/traqo_web.db"   # devices, push subscriptions, inbox, prefs, journal
+WEB_STATIC_DIR = "web/dist"                 # built PWA
+# Credentials come from environment variables only (never commit them):
+#   KITE_API_KEY, KITE_ACCESS_TOKEN, FYERS_APP_ID, FYERS_SECRET_KEY, FYERS_REDIRECT_URI
+#   (the FYERS access token is written by `python fyers_auth.py login` to FYERS_TOKEN_FILE)
 
 
 # ============================================================
@@ -316,11 +447,18 @@ def get_trade_cost_pct(entry_date_str: str, exit_date_str: str) -> float:
 # These must be used identically in both backtest_walkforward.py and
 # paper_trader.py so that OOS results predict live performance.
 PRODUCTION_FILTERS = {
-    "min_win_rate": 45.0,       # minimum predicted win rate %
+    "min_win_rate": 55.0,       # minimum predicted win rate %
     "min_confidence": "MEDIUM", # minimum confidence level
     "min_rr_ratio": 1.5,       # minimum reward-to-risk
     "min_edge_pct": 8.5,       # minimum absolute edge %
 }
+
+# Expectancy-aware acceptance. Candlestick patterns often sit at 40-45% real win
+# rate yet are profitable when reward:risk is high enough. A signal below
+# min_win_rate is still accepted (soft-filtered) if expectancy in R-multiples is
+# positive AND win rate clears an absolute floor. Reject only when truly broken.
+MIN_WIN_RATE_FLOOR = 38.0   # below this WR, reject regardless of R:R
+MIN_EXPECTANCY_R = 0.05     # required expected value in R: p*rr - (1-p)
 
 # Per-horizon edge thresholds (R4: longer horizons need bigger edge)
 # Replaces the flat 3% neutral zone.
@@ -347,12 +485,14 @@ DEFAULT_CAPITAL = 100_000         # ₹1L notional paper capital
 # ============================================================
 # ITEM 9: KILL SWITCHES & CIRCUIT BREAKERS
 # ============================================================
-MAX_DAILY_LOSS_PCT = 2.0          # Stop trading if daily loss > 2%
+MAX_DAILY_LOSS_PCT = 10.0         # Stop trading if daily loss > 10% (paper: 10, live: 2)
 MAX_CONSECUTIVE_LOSSES = 5        # Pause after 5 consecutive losses
-MAX_DRAWDOWN_PCT = 10.0           # Kill switch: stop all trading if DD > 10%
-MAX_MONTHLY_LOSS_PCT = 5.0        # Stop trading if monthly loss > 5%
+MAX_DRAWDOWN_PCT = 25.0           # Kill switch: stop all trading if DD > 25% (paper: 25, live: 10)
+MAX_MONTHLY_LOSS_PCT = 15.0       # Stop trading if monthly loss > 15% (paper: 15, live: 5)
 MAX_DAILY_TRADES = 10             # Max trades per day
 COOLDOWN_AFTER_KILL_MINUTES = 60  # Cooldown period after circuit breaker trips
+DRAWDOWN_RESET_DATE = "2026-06-29"  # Drawdown baseline reset — only trades exiting on/after this date count
+PAPER_TRADING_MODE = True         # Set False before going live — disables all kill switches when True
 
 
 # ============================================================
@@ -367,7 +507,7 @@ MAX_CONCURRENT_POSITIONS = 8      # Max simultaneous open positions (sized for �
 # SECTOR CLASSIFICATION & CORRELATION LIMITS
 # ============================================================
 # Max positions from the same sector (prevents correlated blowup)
-MAX_POSITIONS_PER_SECTOR = 2
+MAX_POSITIONS_PER_SECTOR = 4
 
 INSTRUMENT_SECTORS = {
     # --- Banking / BFSI ---
@@ -621,7 +761,7 @@ NSE_CIRCUIT_BREAKER_DROP    = -10.0  # Nifty intraday drop % that signals L1 cir
 # Retroactive execution: force-close at 15:15 IST stored to bearish_trim_decisions
 # table with reason "Short-force-close". Executed on next startup like trims.
 
-SHORT_1D_ENABLED              = True    # Master switch for SHORT_1d horizon
+SHORT_1D_ENABLED              = False   # Disabled: PF 0.38 on 33 closed trades (shadow-tracked only)
 SHORT_1D_SL_MULTIPLIER        = 1.1     # ATR multiplier for SL (above entry)
 SHORT_1D_RR_RATIO             = 2.0     # 2:1 R:R — TP = SL_dist * 2.0 below entry
 SHORT_1D_CONFIDENCE_MIN       = 0.60    # 60% confidence threshold (higher than BTST longs)

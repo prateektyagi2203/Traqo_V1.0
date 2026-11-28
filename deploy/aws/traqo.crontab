@@ -1,0 +1,21 @@
+# Traqo BTST Core - hourly production schedule (install with: crontab deploy/aws/traqo.crontab)
+# Server timezone must be Asia/Kolkata (bootstrap.sh sets it). Weekdays only;
+# paper_trader.py itself skips NSE holidays. nice 19 keeps the co-hosted Arbitrage bot responsive;
+# flock serialises slots so a slow run never overlaps the next one.
+SHELL=/bin/bash
+TRAQO=/opt/traqo
+
+# 09:20 - monitor: gap-down exits, SL/target on prior entries, warm FYERS daily cache
+20 9 * * 1-5  cd $TRAQO && set -a && . ./.env && set +a && flock -w 600 /tmp/traqo.lock nice -n 19 .venv/bin/python paper_trader.py slot 09:20 >> paper_trades/scheduler.log 2>&1
+# 12:45 / 13:45 / 14:45 - same-day exits, scan, enter within cumulative budget (2 / 4 / 6)
+45 12 * * 1-5 cd $TRAQO && set -a && . ./.env && set +a && flock -w 600 /tmp/traqo.lock nice -n 19 .venv/bin/python paper_trader.py slot 12:45 >> paper_trades/scheduler.log 2>&1
+45 13 * * 1-5 cd $TRAQO && set -a && . ./.env && set +a && flock -w 600 /tmp/traqo.lock nice -n 19 .venv/bin/python paper_trader.py slot 13:45 >> paper_trades/scheduler.log 2>&1
+45 14 * * 1-5 cd $TRAQO && set -a && . ./.env && set +a && flock -w 600 /tmp/traqo.lock nice -n 19 .venv/bin/python paper_trader.py slot 14:45 >> paper_trades/scheduler.log 2>&1
+# 15:10 - exit expiring trades, re-validate today's entries, fill leftover slots before 15:25
+10 15 * * 1-5 cd $TRAQO && set -a && . ./.env && set +a && flock -w 600 /tmp/traqo.lock nice -n 19 .venv/bin/python paper_trader.py slot 15:10 >> paper_trades/scheduler.log 2>&1
+# 15:35 - missed-run alert: no scan logged today
+35 15 * * 1-5 cd $TRAQO && sqlite3 paper_trades/paper_trades.db "SELECT 1 FROM scan_log WHERE scan_date=date('now','localtime')" | grep -q 1 || echo "$(date) MISSED SCAN" >> paper_trades/ALERTS.log
+# 18:00 - nightly DB backup to S3 (bucket set in .env)
+0 18 * * 1-5  cd $TRAQO && set -a && . ./.env && set +a && sqlite3 paper_trades/paper_trades.db ".backup /tmp/traqo.db" && aws s3 cp /tmp/traqo.db "s3://$TRAQO_BACKUP_BUCKET/db/paper_trades_$(date +\%F).db"
+# 17:45 - nightly full Excel export (all trades, shadows, signal log, summaries)
+45 17 * * 1-5 cd $TRAQO && nice -n 19 .venv/bin/python traqo_export.py --out exports/traqo_export_latest.xlsx >> paper_trades/scheduler.log 2>&1

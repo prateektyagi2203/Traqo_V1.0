@@ -11,6 +11,7 @@ Decision Separation Model:
 """
 
 import yfinance as yf
+import market_data as md
 import pandas as pd
 import logging
 import json
@@ -205,7 +206,7 @@ class GlobalSentimentMonitor:
         """Return True if Nifty has dropped >= 10%% intraday (L1 circuit breaker)."""
         try:
             from trading_config import NSE_CIRCUIT_BREAKER_DROP
-            df = yf.download('^NSEI', period='1d', interval='5m', progress=False, multi_level_index=False)
+            df = md.download('^NSEI', period='1d', interval='5m', progress=False, multi_level_index=False)
             if df is None or len(df) < 2:
                 return False
             first_price = float(df['Close'].iloc[0])
@@ -234,7 +235,7 @@ class GlobalSentimentMonitor:
             start = decision_timestamp - timedelta(minutes=5)
             end   = decision_timestamp + timedelta(minutes=5)
 
-            data = yf.download(yf_ticker, start=start, end=end, interval='1m', progress=False, multi_level_index=False)
+            data = md.download(yf_ticker, start=start, end=end, interval='1m', progress=False, multi_level_index=False)
 
             if data is None or len(data) == 0:
                 log.warning(f"No 1m data for {yf_ticker} around {decision_timestamp}")

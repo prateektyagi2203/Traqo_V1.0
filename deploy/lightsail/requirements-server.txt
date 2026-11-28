@@ -1,0 +1,17 @@
+# Slim runtime deps for the Traqo engine + API on the server (requirements.txt pulls torch/LangChain).
+# xgboost / scikit-learn are pinned to the versions that pickled models/*.pkl.
+pandas==2.3.3
+numpy==2.4.2
+scipy==1.17.1
+scikit-learn==1.8.0
+xgboost==3.2.0
+ta==0.11.0
+yfinance==1.2.0
+openpyxl==3.1.5
+requests>=2.31
+python-dateutil>=2.9
+fyers-apiv3==3.3.0
+kiteconnect==5.2.2
+pywebpush==2.5.0
+py-vapid==1.9.6
+cryptography>=42

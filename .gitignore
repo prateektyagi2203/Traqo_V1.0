@@ -28,11 +28,17 @@ charts/
 archive/
 
 # --- Runtime / user-specific ---
+.env
+secrets/
+market_cache/
 paper_trades/
 feedback/trades.json
 feedback/daily_reports/
 models/
 paper_trader_stderr.txt
+
+# --- PWA frontend (web/dist is built by `npm run build`) ---
+node_modules/
 
 # NOTE: feedback/learned_rules.json and feedback/feedback_log.json ARE committed
 # These are essential for RAG portability across machines
@@ -56,3 +62,4 @@ meta_classifier_results.json
 
 # --- Runtime release bundles (generated locally for GitHub Releases) ---
 release_artifacts/
+exports/

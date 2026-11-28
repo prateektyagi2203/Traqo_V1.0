@@ -29,7 +29,7 @@ import sqlite3
 import logging
 import time as _time
 from datetime import datetime, timedelta, date
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, Tuple
 from collections import defaultdict
 
 import numpy as np
@@ -66,6 +66,8 @@ except ImportError as e:
 
 import warnings
 
+import market_data as md
+
 warnings.filterwarnings("ignore")
 
 from pattern_detector import detect_live_patterns
@@ -92,7 +94,22 @@ from trading_config import (
     MAX_CONCURRENT_POSITIONS,
     MAX_DRAWDOWN_PCT,
     MAX_DAILY_LOSS_PCT,
+    DRAWDOWN_RESET_DATE,
+    PAPER_TRADING_MODE,
+    PROD_GAP_EXIT_PCT,
+    PROD_AUTO_APPROVE,
+    PRODUCTION_PROFILE_ENABLED,
+    EXECUTION_MODE,
+    ENTRY_CUTOFF_IST,
+    PROD_MONITOR_TIME,
+    PROD_SCAN_SLOTS,
+    PROD_CORE_ONLY_BEFORE,
+    PROD_FINAL_SLOT,
+    NSE_HOLIDAYS,
 )
+import production_profile as prod
+import traqo_notify
+from production_profile import gap_exit_price
 
 # FIX #1: Import meta-classifier for secondary filtering
 try:
@@ -292,16 +309,9 @@ SCAN_TICKERS = _build_scan_tickers()
 
 
 # ============================================================
-# NSE CALENDAR
+# NSE CALENDAR (holidays live in trading_config.NSE_HOLIDAYS)
 # ============================================================
-_NSE_HOLIDAYS_2026 = {
-    date(2026, 1, 26), date(2026, 3, 10), date(2026, 3, 30),
-    date(2026, 4, 2), date(2026, 4, 3), date(2026, 4, 14),
-    date(2026, 5, 1), date(2026, 5, 25), date(2026, 6, 5),
-    date(2026, 7, 6), date(2026, 8, 15), date(2026, 8, 16),
-    date(2026, 10, 2), date(2026, 10, 20), date(2026, 11, 9),
-    date(2026, 11, 10), date(2026, 11, 30), date(2026, 12, 25),
-}
+_NSE_HOLIDAYS_2026 = NSE_HOLIDAYS
 
 
 def is_trading_day(d: date) -> bool:
@@ -379,12 +389,34 @@ def calculate_pnl_metrics(wins: List[float], losses: List[float]) -> dict:
 
 # FIX #1: MARKET REGIME DETECTION
 # ============================================================
+def _data_guard(context: str) -> Optional[str]:
+    """Fail closed: return the reason (and log it) when FYERS market data is unavailable."""
+    ok, reason = md.ready()
+    if ok:
+        return None
+    log.error(f"[DATA] {context} aborted — no trading on stale/missing data: {reason}")
+    return reason
+
+
+SCHEDULE_SLOTS = sorted([PROD_MONITOR_TIME, *PROD_SCAN_SLOTS])
+MARKET_CLOSE_IST = "15:30"
+
+
+def current_slot(now_hhmm: str = None) -> Optional[str]:
+    """Latest scheduled slot at or before now (IST); None outside market hours."""
+    now_hhmm = now_hhmm or datetime.now().strftime("%H:%M")
+    if now_hhmm >= MARKET_CLOSE_IST:
+        return None
+    past = [s for s in SCHEDULE_SLOTS if s <= now_hhmm]
+    return past[-1] if past else None
+
+
 def get_market_regime(scan_date: date) -> dict:
     """Detect market regime. Returns trend direction and strength."""
     try:
         # Get NIFTY 50 data
         end_date = scan_date + timedelta(days=1)
-        nifty = yf.download("^NSEI", start=scan_date - timedelta(days=100),
+        nifty = md.download("^NSEI", start=scan_date - timedelta(days=100),
                            end=end_date, progress=False, multi_level_index=False)
         
         if nifty.empty or len(nifty) < 10:
@@ -603,6 +635,7 @@ class PaperTradeDB:
                 indicators_json TEXT,
                 entry_regime TEXT DEFAULT 'neutral',
                 entry_bearish_score REAL DEFAULT NULL,
+                quantity INTEGER DEFAULT 1,
                 created_at TEXT DEFAULT (datetime('now')),
                 updated_at TEXT DEFAULT (datetime('now')),
                 UNIQUE(ticker, horizon_days, entry_date)
@@ -640,6 +673,24 @@ class PaperTradeDB:
             CREATE INDEX IF NOT EXISTS idx_trades_status ON trades(status);
             CREATE INDEX IF NOT EXISTS idx_trades_entry_date ON trades(entry_date);
             CREATE INDEX IF NOT EXISTS idx_trades_ticker ON trades(ticker);
+        """)
+        # Migration: add quantity column to existing DBs (no-op if already present)
+        try:
+            self.conn.execute("ALTER TABLE trades ADD COLUMN quantity INTEGER DEFAULT 1")
+            self.conn.commit()
+        except Exception:
+            pass  # column already exists
+        # Migration: production-profile columns (position size, PAPER/LIVE, broker order refs)
+        for col_sql in ("ALTER TABLE trades ADD COLUMN position_value REAL",
+                        "ALTER TABLE trades ADD COLUMN exec_mode TEXT",
+                        "ALTER TABLE trades ADD COLUMN broker_order_id TEXT",
+                        "ALTER TABLE trades ADD COLUMN broker_exit_order_id TEXT"):
+            try:
+                self.conn.execute(col_sql)
+                self.conn.commit()
+            except Exception:
+                pass
+        self.conn.executescript("""
 
             CREATE TABLE IF NOT EXISTS shadow_trades (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -670,7 +721,41 @@ class PaperTradeDB:
             );
 
             CREATE INDEX IF NOT EXISTS idx_shadow_status ON shadow_trades(status);
+
+            CREATE TABLE IF NOT EXISTS signal_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scan_date TEXT NOT NULL,
+                scan_time TEXT,
+                ticker TEXT NOT NULL,
+                horizon_label TEXT,
+                direction TEXT,
+                patterns TEXT,
+                confidence TEXT,
+                predicted_win_rate REAL,
+                entry_price REAL,
+                core_pattern INTEGER,
+                status TEXT NOT NULL,
+                reasons TEXT,
+                created_at TEXT DEFAULT (datetime('now','localtime'))
+            );
+            CREATE INDEX IF NOT EXISTS idx_signal_log_date ON signal_log(scan_date);
+
+            CREATE TABLE IF NOT EXISTS slot_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_date TEXT NOT NULL,
+                slot TEXT NOT NULL,
+                started_at TEXT,
+                finished_at TEXT,
+                status TEXT,
+                detail TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_slot_runs_date ON slot_runs(run_date);
         """)
+        for tbl in ("trades", "shadow_trades"):
+            try:
+                self.conn.execute(f"ALTER TABLE {tbl} ADD COLUMN entry_scan_time TEXT")
+            except Exception:
+                pass
         self.conn.commit()
 
     # ---- INSERT / UPDATE ----
@@ -686,8 +771,9 @@ class PaperTradeDB:
                     target_pct, sl_pct, rr_ratio,
                     predicted_win_rate, predicted_pf, confidence, n_matches, match_tier,
                     entry_date, expiry_date, status, indicators_json, entry_regime,
-                    entry_bearish_score
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'OPEN',?,?,?)
+                    entry_bearish_score, position_value, exec_mode, broker_order_id,
+                    entry_scan_time
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'OPEN',?,?,?,?,?,?,?)
             """, (
                 trade["ticker"], trade.get("instrument"), trade.get("sector"),
                 trade["direction"], trade["horizon_days"], trade.get("horizon_label"),
@@ -700,6 +786,9 @@ class PaperTradeDB:
                 json.dumps(trade.get("indicators", {})),
                 trade.get("entry_regime", "neutral"),
                 trade.get("entry_bearish_score"),
+                trade.get("position_value"), trade.get("exec_mode"),
+                trade.get("broker_order_id"),
+                trade.get("entry_scan_time"),
             ))
             self.conn.commit()
             return cur.lastrowid
@@ -708,11 +797,42 @@ class PaperTradeDB:
 
     def close_trade(self, trade_id: int, exit_price: float, exit_date: str,
                     exit_reason: str, actual_return_pct: float, status: str):
+        row = self.conn.execute(
+            "SELECT * FROM trades WHERE id=?", (trade_id,)).fetchone()
+        if row is not None and row["exec_mode"] == "LIVE" and not row["broker_exit_order_id"]:
+            from broker_bridge import place_exit_order
+            order = place_exit_order(dict(row), exit_reason)
+            if order.get("ok"):
+                self.conn.execute("UPDATE trades SET broker_exit_order_id=? WHERE id=?",
+                                  (order.get("order_id"), trade_id))
+            else:
+                log.critical(f"[LIVE] EXIT ORDER FAILED for trade {trade_id} "
+                             f"{row['ticker']}: {order.get('error')} — SELL MANUALLY IN KITE")
+                traqo_notify.notify("run_failure", f"❗ SELL {row['ticker']} MANUALLY in Kite",
+                                    f"Exit order failed: {str(order.get('error'))[:250]}", "/positions")
         self.conn.execute("""
             UPDATE trades SET status=?, exit_price=?, exit_date=?,
                 exit_reason=?, actual_return_pct=?, updated_at=datetime('now')
             WHERE id=?
         """, (status, exit_price, exit_date, exit_reason, actual_return_pct, trade_id))
+        self.conn.commit()
+        if row is not None:
+            reason = (exit_reason or "").lower()
+            kind = "sl_exit" if ("sl" in reason.split("_") or "gap" in reason) else "trade_exited"
+            pnl = (actual_return_pct or 0) / 100 * (row["position_value"] or 0)
+            traqo_notify.notify(
+                kind, f"{'✅' if (actual_return_pct or 0) > 0 else '🔻'} Exit {row['ticker']} "
+                      f"{actual_return_pct:+.2f}%",
+                f"{exit_reason} @ {exit_price:.2f}" + (f" · ₹{pnl:+,.0f}" if pnl else ""),
+                "/trades")
+
+    def record_slot_run(self, run_date: str, slot: str, started_at: str, status: str,
+                        detail: str = "") -> None:
+        self.conn.execute(
+            "INSERT INTO slot_runs (run_date, slot, started_at, finished_at, status, detail) "
+            "VALUES (?,?,?,?,?,?)",
+            (run_date, slot, started_at, datetime.now().isoformat(timespec="seconds"),
+             status, (detail or "")[:2000]))
         self.conn.commit()
 
     # ---- QUERIES ----
@@ -893,8 +1013,8 @@ class PaperTradeDB:
                     ticker, instrument, direction, horizon_days, horizon_label,
                     patterns, entry_price, target_price, sl_price,
                     target_pct, sl_pct, predicted_win_rate, predicted_pf,
-                    confidence, skip_reasons, entry_date, expiry_date
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    confidence, skip_reasons, entry_date, expiry_date, entry_scan_time
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """, (
                 trade["ticker"], trade.get("instrument"), trade["direction"],
                 trade["horizon_days"], trade.get("horizon_label"),
@@ -904,12 +1024,31 @@ class PaperTradeDB:
                 trade.get("predicted_win_rate"), trade.get("predicted_pf"),
                 trade.get("confidence"),
                 json.dumps(trade.get("skip_reasons", [])),
-                trade["entry_date"], trade["expiry_date"],
+                trade["entry_date"], trade["expiry_date"], trade.get("entry_scan_time"),
             ))
             self.conn.commit()
             return cur.lastrowid
         except sqlite3.IntegrityError:
             return None
+
+    def log_signals(self, signals: List[dict], status: str):
+        """Persist signal outcomes (taken/waiting/rejected/...) for every scan run."""
+        rows = []
+        for s in signals:
+            reasons = s.get("skip_reasons") or []
+            rows.append((
+                s.get("entry_date") or date.today().isoformat(), s.get("entry_scan_time"),
+                s.get("ticker"), s.get("horizon_label"), s.get("direction"), s.get("patterns"),
+                s.get("confidence"), s.get("predicted_win_rate"), s.get("entry_price"),
+                1 if s.get("core_pattern") else 0, status, json.dumps(reasons),
+            ))
+        if rows:
+            self.conn.executemany("""
+                INSERT INTO signal_log (scan_date, scan_time, ticker, horizon_label, direction,
+                    patterns, confidence, predicted_win_rate, entry_price, core_pattern,
+                    status, reasons) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+            """, rows)
+            self.conn.commit()
 
     def get_open_shadow_trades(self) -> List[dict]:
         cur = self.conn.execute(
@@ -1017,7 +1156,7 @@ class PaperTrader:
     # ----------------------------------------------------------
     @staticmethod
     def _yf_download(ticker: str, max_retries: int = 3, retry_delay: float = 2.0, **kwargs):
-        """Wrap yf.download() with exponential-backoff retry.
+        """Wrap md.download() with exponential-backoff retry.
 
         Falls back silently to an empty DataFrame after `max_retries` failures,
         so callers can do `if df.empty: continue` as usual.
@@ -1025,8 +1164,10 @@ class PaperTrader:
         import time as _time
         last_exc = None
         for attempt in range(1, max_retries + 1):
+            if not md.ready()[0]:
+                return pd.DataFrame()
             try:
-                df = yf.download(ticker, **kwargs)
+                df = md.download(ticker, **kwargs)
                 if df is not None and not df.empty:
                     return df
                 # Empty result — retry (may be a transient yfinance glitch)
@@ -1035,7 +1176,7 @@ class PaperTrader:
             if attempt < max_retries:
                 _time.sleep(retry_delay * attempt)
         if last_exc:
-            log.warning(f"[D5] yf.download({ticker}) failed after {max_retries} attempts: {last_exc}")
+            log.warning(f"[D5] md.download({ticker}) failed after {max_retries} attempts: {last_exc}")
         return pd.DataFrame()
 
     # ----------------------------------------------------------
@@ -1066,9 +1207,18 @@ class PaperTrader:
             return False
         log.info(f"[D2] Quarterly retrain triggered ({last_retrain_days:.0f}d since last)")
         try:
+            import slim_docs
+            if slim_docs.is_stale() and os.path.exists(slim_docs.RAW_PATH):
+                slim_docs.build()
+            all_docs, _ = slim_docs.load()
             clf = MetaClassifier()
-            metrics = clf.train()
+            X, y, _ = clf.generate_training_data(all_docs, verbose=False)
+            if X is None or len(X) < 200:
+                log.warning(f"[D2] Quarterly retrain aborted: insufficient training data ({len(X) if X is not None else 0} samples)")
+                return False
+            metrics = clf.train(X, y, verbose=False)
             auc = metrics.get("cv_auc_mean", 0)
+            clf.save()
             if metrics.get("disabled"):
                 log.warning(f"[D2] Retrain completed but meta-classifier DISABLED (AUC={auc:.3f} < 0.53)")
             else:
@@ -1206,6 +1356,10 @@ class PaperTrader:
         log.info("PAPER TRADER RUN STARTED (Manual Approval Mode)")
         log.info("=" * 60)
 
+        blocked = _data_guard("run")
+        if blocked:
+            return {"run_date": date.today().isoformat(), "data_unavailable": True, "errors": [blocked]}
+
         # ---------------------------------------------------------------
         # STEP 0: Process any retroactive trim decisions from overnight
         # ---------------------------------------------------------------
@@ -1302,10 +1456,19 @@ class PaperTrader:
         if is_trading_day(today):
             scan_result = self.scan_preview(today)
             summary["today_scanned"] = True
-            summary["signals_found"] = scan_result.get("signals_found", 0)
-            summary["trades_entered"] = 0  # Always 0 in manual approval mode
-            log.info(f"\n⚠️  MANUAL APPROVAL REQUIRED: {summary['signals_found']} signal(s) staged for review")
-            log.info(f"    Call approve_signals() to enter trades, or scan dashboard for UI review")
+            summary["signals_found"] = scan_result.get("total_signals", 0)
+            if PRODUCTION_PROFILE_ENABLED and PROD_AUTO_APPROVE:
+                approve_result = self.approve_signals()
+                summary["trades_entered"] = approve_result.get("entered", 0)
+                summary["approval_required"] = False
+                summary["approve_result"] = {k: v for k, v in approve_result.items()
+                                             if k != "kill_switch"}
+                log.info(f"[PROD AUTO] {summary['trades_entered']} trade(s) entered "
+                         f"({EXECUTION_MODE} mode)")
+            else:
+                summary["trades_entered"] = 0
+                log.info(f"\n⚠️  MANUAL APPROVAL REQUIRED: {summary['signals_found']} signal(s) staged for review")
+                log.info(f"    Call approve_signals() to enter trades, or scan dashboard for UI review")
         else:
             log.info(f"Today ({today}) is not a trading day — skip scan")
 
@@ -1384,7 +1547,7 @@ class PaperTrader:
             try:
                 start_str = (check_date - timedelta(days=3)).strftime("%Y-%m-%d")
                 end_str = (check_date + timedelta(days=3)).strftime("%Y-%m-%d")
-                df = yf.download(trade["ticker"], start=start_str, end=end_str, progress=False, multi_level_index=False)
+                df = md.download(trade["ticker"], start=start_str, end=end_str, progress=False, multi_level_index=False)
                 if df.empty:
                     continue
                 df.index = pd.to_datetime(df.index).date
@@ -1526,31 +1689,31 @@ class PaperTrader:
         expiry = scan_date  # SHORT_1d: same-day close
 
         try:
-            self.db.insert_trade(
-                ticker=ticker,
-                instrument=result.get("instrument", ticker.replace(".NS", "").lower()),
-                sector=result.get("sector", "unknown"),
-                direction="BEARISH",
-                horizon_days=0,          # 0 = intraday / same day
-                horizon_label="SHORT_1d",
-                patterns=",".join(eligible),
-                entry_price=entry_price,
-                target_price=tp_price,
-                sl_price=sl_price,
-                target_pct=round(tp_pct, 4),
-                sl_pct=round(sl_pct, 4),
-                rr_ratio=rr_ratio,
-                predicted_win_rate=result.get("win_rate", 50),
-                predicted_pf=result.get("profit_factor", 1.0),
-                confidence=conf,
-                n_matches=result.get("n_matches", 0),
-                match_tier=result.get("match_tier", "tier_unknown"),
-                entry_date=scan_date.isoformat(),
-                expiry_date=expiry.isoformat(),
-                indicators_json=json.dumps(indicators),
-                entry_regime=result.get("market_regime", "unknown"),
-                entry_confidence=result.get("confidence_score", 0),
-            )
+            self.db.insert_trade({
+                "ticker": ticker,
+                "instrument": result.get("instrument", ticker.replace(".NS", "").lower()),
+                "sector": result.get("sector", "unknown"),
+                "direction": "BEARISH",
+                "horizon_days": 0,          # 0 = intraday / same day
+                "horizon_label": "SHORT_1d",
+                "patterns": ",".join(eligible),
+                "entry_price": entry_price,
+                "target_price": tp_price,
+                "sl_price": sl_price,
+                "target_pct": round(tp_pct, 4),
+                "sl_pct": round(sl_pct, 4),
+                "rr_ratio": rr_ratio,
+                "predicted_win_rate": result.get("win_rate", 50),
+                "predicted_pf": result.get("profit_factor", 1.0),
+                "confidence": conf,
+                "n_matches": result.get("n_matches", 0),
+                "match_tier": result.get("match_tier", "tier_unknown"),
+                "entry_date": scan_date.isoformat(),
+                "expiry_date": expiry.isoformat(),
+                "indicators": indicators,
+                "entry_regime": result.get("market_regime", "unknown"),
+                "entry_bearish_score": self.current_bearish_score if hasattr(self, "current_bearish_score") else None,
+            })
             log.info(
                 f"[SHORT_1d] ✅ ENTERED SHORT: {ticker} @ ₹{entry_price:.2f} "
                 f"SL ₹{sl_price:.2f} (+{sl_pct:.1f}%) TP ₹{tp_price:.2f} (-{tp_pct:.1f}%) "
@@ -1567,6 +1730,12 @@ class PaperTrader:
         if self.db.was_scanned(date_str):
             log.info(f"Already scanned {date_str} — skip")
             return {"signals_found": 0, "trades_entered": 0, "skipped": True}
+
+        blocked = _data_guard("scan_date")
+        if blocked:
+            return {"signals_found": 0, "trades_entered": 0, "data_unavailable": True, "error": blocked}
+        if scan_date == date.today():
+            md.prefetch_quotes(["^NSEI", *SCAN_TICKERS])
 
         # FIX #1: Get market regime at start of scan
         market_regime = get_market_regime(scan_date)
@@ -1662,12 +1831,9 @@ class PaperTrader:
                     soft_filter_reason = None
                     
                     if not hard_reject:  # Only apply WR/confidence checks if direction was OK
-                        if wr < wr_threshold - 5:  # Very low WR (more than 5% below threshold)
-                            skip_reasons.append("Low Win Rate")
+                        if wr < wr_threshold:  # Hard cutoff — any WR below threshold is rejected
+                            skip_reasons.append(f"Low Win Rate {wr:.1f}% < {wr_threshold}%")
                             hard_reject = True
-                        elif wr < wr_threshold:  # Borderline WR
-                            soft_filter_reason = f"Borderline WR {wr:.1f}% (threshold {wr_threshold}%)"
-                            conf_scale *= 0.7  # Reduce confidence by 30%
                     
                     if not hard_reject:  # Confidence check only if not already rejected
                         if conf == "LOW":
@@ -1900,6 +2066,12 @@ class PaperTrader:
         Writes all qualifying + filtered signals to a staging JSON file
         so the user can review and approve/discard from the dashboard."""
         date_str = scan_date.isoformat()
+        scan_time = getattr(self, "_slot", None) or datetime.now().strftime("%H:%M")
+
+        blocked = _data_guard("scan_preview")
+        if blocked:
+            return {"total_signals": 0, "signals_found": 0, "data_unavailable": True, "error": blocked}
+        md.prefetch_quotes(["^NSEI", *SCAN_TICKERS])
 
         log.info(f"SCAN PREVIEW: {len(SCAN_TICKERS)} instruments for {date_str}...")
         t0 = _time.time()
@@ -1948,6 +2120,7 @@ class PaperTrader:
                         "match_tier": result.get("match_tier"),
                         "entry_date": date_str,
                         "expiry_date": expiry.isoformat(),
+                        "entry_scan_time": scan_time,
                         "indicators": result.get("indicators", {}),
                     }
                     if hz_src:
@@ -2010,6 +2183,13 @@ class PaperTrader:
                     if existing:
                         skip_reasons.append("Duplicate — already in DB")
 
+                    # Production profile gate (BTST Core) — failures go to shadow tracking
+                    signal["entry_regime"] = prod.signal_regime(signal)
+                    _prod_ok, _prod_reasons = prod.evaluate(signal)
+                    skip_reasons.extend(_prod_reasons)
+                    if _prod_ok:
+                        signal["core_pattern"] = prod.is_core_signal(signal)
+
                     if skip_reasons:
                         signal["skip_reasons"] = skip_reasons
                         signal["status"] = "FILTERED"
@@ -2047,6 +2227,8 @@ class PaperTrader:
                     cat = "Horizon Penalty"
                 elif "Bearish signal" in r:
                     cat = "Bearish Signal"
+                elif r.startswith("PROD:"):
+                    cat = "Production gate: " + r.split()[1]
                 else:
                     cat = r
                 reason_counts[cat] = reason_counts.get(cat, 0) + 1
@@ -2079,6 +2261,10 @@ class PaperTrader:
                 shadow_entered += 1
         if shadow_entered:
             log.info(f"  SHADOW: Tracked {shadow_entered}/{len(shadow_candidates)} filtered signals as shadow trades")
+        try:
+            self.db.log_signals(skipped_signals, "rejected")
+        except Exception as e:
+            log.warning(f"[SIGNAL LOG] write failed: {e}")
 
         # Write staging file
         staging = {
@@ -2116,10 +2302,13 @@ class PaperTrader:
             "skip_reason_summary": reason_counts,
         }
 
-    def approve_signals(self, approved_indices: List[int] = None) -> dict:
+    def approve_signals(self, approved_indices: List[int] = None, slot: str = None) -> dict:
         """Read pending signals file and enter approved trades into DB.
         If approved_indices is None, approve ALL qualifying signals.
-        Otherwise, only approve signals at the given indices."""
+        Otherwise, only approve signals at the given indices.
+        `slot` (e.g. "12:45") applies the hourly cumulative entry budget; signals that
+        do not fit an early slot stay eligible for later slots instead of being shadowed."""
+        slot = slot or getattr(self, "_slot", None)
         if not os.path.exists(PENDING_SIGNALS_FILE):
             log.warning("No pending signals file found")
             return {"entered": 0, "error": "No pending signals"}
@@ -2134,6 +2323,48 @@ class PaperTrader:
 
         if approved_indices is None:
             approved_indices = list(range(len(signals)))
+
+        # ── Production profile: kill-switch + daily cap with core-pattern ranking ──
+        prod_kill = None
+        prod_overflow = 0
+        waiting = []
+        taken = []
+        blocked_log = []
+        tickers_today = set()
+        final_slot = slot is None or slot >= PROD_FINAL_SLOT
+        core_only = slot is not None and slot < PROD_CORE_ONLY_BEFORE
+        if PRODUCTION_PROFILE_ENABLED:
+            prod_kill = prod.kill_switch_status(self.db.conn)
+            if prod_kill["tripped"]:
+                log.warning(f"[PROD KILL-SWITCH] Entries blocked: {'; '.join(prod_kill['reasons'])}")
+                traqo_notify.notify_once("kill_switch", "kill_switch", "⛔ Kill-switch: entries blocked",
+                                         "; ".join(prod_kill["reasons"]), "/settings")
+                self._log_signals_safe([signals[i] for i in approved_indices if 0 <= i < len(signals)],
+                                       "blocked", ["kill-switch: " + "; ".join(prod_kill["reasons"])])
+                return {"entered": 0, "kill_blocked": len(approved_indices),
+                        "sector_blocked": 0, "duplicates": 0, "discarded": 0,
+                        "kill_switch": prod_kill}
+            scan_day = staging.get("scan_date", date.today().isoformat())
+            if (slot or EXECUTION_MODE == "LIVE") and scan_day == date.today().isoformat() \
+                    and datetime.now().strftime("%H:%M") >= ENTRY_CUTOFF_IST:
+                log.warning(f"[PROD CUTOFF] {datetime.now():%H:%M} >= {ENTRY_CUTOFF_IST} — no new entries")
+                self._log_signals_safe([signals[i] for i in approved_indices if 0 <= i < len(signals)],
+                                       "blocked", [f"entry cutoff {ENTRY_CUTOFF_IST}"])
+                return {"entered": 0, "kill_blocked": 0, "sector_blocked": 0, "duplicates": 0,
+                        "discarded": 0, "cutoff_blocked": len(approved_indices)}
+            today_rows = self.db.conn.execute(
+                "SELECT ticker, exec_mode, status FROM trades WHERE entry_date=?", (scan_day,)
+            ).fetchall()
+            tickers_today = {r[0] for r in today_rows}
+            already = sum(1 for r in today_rows if r[1] is not None and r[2] != "CANCELLED")
+            valid = [i for i in approved_indices if 0 <= i < len(signals)]
+            approved_indices = sorted(valid, key=lambda i: prod.rank_key(signals[i]))
+            day_cap = min(PROD_SCAN_SLOTS.get(slot, prod.PROD_MAX_TRADES_PER_DAY),
+                          prod.PROD_MAX_TRADES_PER_DAY) if slot else prod.PROD_MAX_TRADES_PER_DAY
+            prod_slots = max(0, day_cap - already)
+            if slot:
+                log.info(f"[SLOT {slot}] budget: {prod_slots} new (cumulative cap {day_cap}, "
+                         f"{already} entered today){' — core patterns only' if core_only else ''}")
 
         # ── YELLOW ALERT gate: block new BULLISH entries when score >= 40 ──
         entry_bearish_score = 30
@@ -2159,6 +2390,8 @@ class PaperTrader:
 
         entered = 0
         skipped = 0
+        kill_blocked = 0
+        sector_blocked = 0
 
         # C5: Monthly-loss kill switch \u2014 block ALL new entries if monthly loss > MAX_MONTHLY_LOSS_PCT
         monthly_loss_blocked = False
@@ -2170,7 +2403,7 @@ class PaperTrader:
                 (month_start,)
             ).fetchone()[0] or 0.0
             monthly_loss_pct = float(monthly_closed)  # sum of % returns this month
-            if monthly_loss_pct < -MAX_MONTHLY_LOSS_PCT:
+            if not PAPER_TRADING_MODE and monthly_loss_pct < -MAX_MONTHLY_LOSS_PCT:
                 monthly_loss_blocked = True
                 log.warning(
                     f"[MONTHLY KILL] Monthly P&L {monthly_loss_pct:.1f}% < "
@@ -2192,9 +2425,16 @@ class PaperTrader:
         # D4: Drawdown governor — block new entries if portfolio DD > MAX_DRAWDOWN_PCT
         drawdown_blocked = False
         try:
-            all_rets = self.db.conn.execute(
-                "SELECT actual_return_pct FROM trades WHERE status NOT IN ('OPEN','CANCELLED') ORDER BY exit_date, id"
-            ).fetchall()
+            if DRAWDOWN_RESET_DATE:
+                all_rets = self.db.conn.execute(
+                    "SELECT actual_return_pct FROM trades WHERE status NOT IN ('OPEN','CANCELLED') "
+                    "AND exit_date >= ? ORDER BY exit_date, id",
+                    (DRAWDOWN_RESET_DATE,)
+                ).fetchall()
+            else:
+                all_rets = self.db.conn.execute(
+                    "SELECT actual_return_pct FROM trades WHERE status NOT IN ('OPEN','CANCELLED') ORDER BY exit_date, id"
+                ).fetchall()
             if all_rets:
                 cumulative = 0.0
                 peak = 0.0
@@ -2203,7 +2443,7 @@ class PaperTrader:
                     if cumulative > peak:
                         peak = cumulative
                 current_dd = peak - cumulative  # positive = drawdown from peak
-                if current_dd >= MAX_DRAWDOWN_PCT:
+                if not PAPER_TRADING_MODE and current_dd >= MAX_DRAWDOWN_PCT:
                     drawdown_blocked = True
                     log.warning(
                         f"[DRAWDOWN KILL] Current DD {current_dd:.1f}% >= "
@@ -2220,7 +2460,7 @@ class PaperTrader:
                 "SELECT SUM(actual_return_pct) FROM trades WHERE status NOT IN ('OPEN') AND exit_date >= ?",
                 (today_str,)
             ).fetchone()[0] or 0.0
-            if float(daily_ret) < -MAX_DAILY_LOSS_PCT:
+            if not PAPER_TRADING_MODE and float(daily_ret) < -MAX_DAILY_LOSS_PCT:
                 daily_loss_blocked = True
                 log.warning(
                     f"[DAILY LOSS KILL] Today's P&L {float(daily_ret):.1f}% < "
@@ -2229,50 +2469,117 @@ class PaperTrader:
         except Exception as e:
             log.warning(f"[DAILY LOSS KILL] Daily loss check failed: {e}")
 
+        stale_indices = [idx for idx in approved_indices if idx < 0 or idx >= len(signals)]
+        if stale_indices:
+            log.warning(
+                f"[STALE APPROVAL] {len(stale_indices)} index/indices out of range "
+                f"(file has {len(signals)} signals, submitted indices up to {max(approved_indices)}). "
+                f"The pending file was likely overwritten by a new scan after you loaded the review page. "
+                f"Affected indices: {stale_indices}"
+            )
+
         for idx in approved_indices:
             if idx < 0 or idx >= len(signals):
                 continue
             sig = signals[idx]
+            if PRODUCTION_PROFILE_ENABLED and sig.get("ticker") in tickers_today:
+                log.info(f"  SKIPPED (already entered today): {sig['ticker']}")
+                blocked_log.append((sig, "duplicate", ["ticker already entered today"]))
+                skipped += 1
+                continue
+            if PRODUCTION_PROFILE_ENABLED and core_only and not prod.is_core_signal(sig):
+                waiting.append((sig, [f"slot {slot}: core patterns only before {PROD_CORE_ONLY_BEFORE}"]))
+                continue
+            # Production daily cap: slots are filled in rank order; the rest is shadow-tracked
+            if PRODUCTION_PROFILE_ENABLED and entered >= prod_slots:
+                if not final_slot:
+                    waiting.append((sig, [f"slot {slot} budget full — eligible at a later slot"]))
+                    continue
+                over = dict(sig)
+                over["skip_reasons"] = [f"PROD: daily cap {prod.PROD_MAX_TRADES_PER_DAY} reached"]
+                self.db.insert_shadow_trade(over)
+                blocked_log.append((sig, "overflow_shadow", over["skip_reasons"]))
+                prod_overflow += 1
+                continue
             # Block ALL entries when monthly loss kill switch is active
             if monthly_loss_blocked:
                 log.info(f"  BLOCKED (monthly loss kill): {sig['ticker']} {sig.get('horizon_label', '')}")
-                skipped += 1
+                blocked_log.append((sig, "blocked", ["monthly loss kill"]))
+                kill_blocked += 1
                 continue
             # D4: Block ALL entries when drawdown or daily-loss kill is active
             if drawdown_blocked:
                 log.info(f"  BLOCKED (drawdown kill): {sig['ticker']} {sig.get('horizon_label', '')}")
-                skipped += 1
+                blocked_log.append((sig, "blocked", ["drawdown kill"]))
+                kill_blocked += 1
                 continue
             if daily_loss_blocked:
                 log.info(f"  BLOCKED (daily loss kill): {sig['ticker']} {sig.get('horizon_label', '')}")
-                skipped += 1
+                blocked_log.append((sig, "blocked", ["daily loss kill"]))
+                kill_blocked += 1
                 continue
             # Block BULLISH entries when bearish score >= YELLOW_ALERT
             if block_bullish_entries and sig.get("direction", "").upper() == "BULLISH":
                 log.info(f"  BLOCKED (YELLOW score={entry_bearish_score}): "
                          f"{sig['ticker']} {sig.get('horizon_label', '')}")
-                skipped += 1
+                blocked_log.append((sig, "blocked", [f"yellow alert score {entry_bearish_score}"]))
+                kill_blocked += 1
                 continue
             # C5: Sector limit \u2014 block entry if sector already at MAX_POSITIONS_PER_SECTOR
             sig_sector = sig.get("sector") or INSTRUMENT_SECTORS.get(sig.get("ticker", ""), "unknown")
             if open_sector_counts.get(sig_sector, 0) >= MAX_POSITIONS_PER_SECTOR:
                 log.info(f"  BLOCKED (sector limit {MAX_POSITIONS_PER_SECTOR}): "
                          f"{sig['ticker']} sector={sig_sector}")
-                skipped += 1
+                blocked_log.append((sig, "blocked", [f"sector limit {MAX_POSITIONS_PER_SECTOR} ({sig_sector})"]))
+                sector_blocked += 1
                 continue
             trade = {k: v for k, v in sig.items() if k not in ("skip_reasons", "status")}
             trade["entry_bearish_score"] = entry_bearish_score  # store score at entry time
+            if PRODUCTION_PROFILE_ENABLED:
+                trade["position_value"] = prod.position_size(sig, self.db.conn)
+                trade["exec_mode"] = EXECUTION_MODE
+                if EXECUTION_MODE == "LIVE":
+                    from broker_bridge import place_entry_order
+                    order = place_entry_order(trade)
+                    if not order.get("ok"):
+                        log.error(f"  ORDER FAILED: {sig['ticker']} — {order.get('error')}")
+                        traqo_notify.notify("run_failure", f"❗ Kite order failed {sig['ticker']}",
+                                            str(order.get("error"))[:300], "/alerts")
+                        blocked_log.append((sig, "order_failed", [str(order.get("error"))]))
+                        skipped += 1
+                        continue
+                    trade["broker_order_id"] = order.get("order_id")
+                    if order.get("avg_price"):
+                        trade["entry_price"] = order["avg_price"]
             row_id = self.db.insert_trade(trade)
             if row_id:
                 entered += 1
+                taken.append(sig)
+                tickers_today.add(sig.get("ticker"))
                 open_sector_counts[sig_sector] = open_sector_counts.get(sig_sector, 0) + 1
                 log.info(f"  APPROVED: {sig['ticker']} {sig['horizon_label']} "
                          f"{sig['direction']} @ {sig['entry_price']:.2f}")
+                traqo_notify.notify(
+                    "trade_entered",
+                    f"🟢 {EXECUTION_MODE} entry {sig['ticker']} {sig.get('horizon_label', '')}",
+                    f"@ {trade['entry_price']:.2f} · SL {sig.get('sl_price', 0):.2f} · "
+                    f"target {sig.get('target_price', 0):.2f} · {sig.get('patterns', '')}"
+                    + (f" · ₹{trade['position_value']:,.0f}" if trade.get("position_value") else ""),
+                    "/positions")
             else:
                 skipped += 1
+                blocked_log.append((sig, "duplicate", ["already in DB"]))
                 log.info(f"  SKIPPED (dup): {sig['ticker']} {sig['horizon_label']}")
 
-        discarded = len(signals) - len(approved_indices)
+        self._log_signals_safe(taken, "taken")
+        for sig, reasons in waiting:
+            self._log_signals_safe([sig], "waiting", reasons)
+        for sig, status, reasons in blocked_log:
+            self._log_signals_safe([sig], status, reasons)
+        if waiting:
+            log.info(f"  WAITING: {len(waiting)} eligible signal(s) deferred to a later slot")
+
+        discarded = max(0, len(signals) - len(approved_indices))
 
         # Update the scan_log row that scan_preview already inserted with entered=0
         scan_date_str = staging.get("scan_date", date.today().isoformat())
@@ -2287,13 +2594,21 @@ class PaperTrader:
 
         # Remove staging file
         os.remove(PENDING_SIGNALS_FILE)
-        log.info(f"APPROVE DONE: {entered} entered, {skipped} duplicates, {discarded} discarded")
-        return {"entered": entered, "duplicates": skipped, "discarded": discarded}
+        log.info(f"APPROVE DONE: {entered} entered, {kill_blocked} kill-blocked, {sector_blocked} sector-blocked, {skipped} duplicates, {discarded} discarded, {prod_overflow} over daily cap")
+        return {"entered": entered, "kill_blocked": kill_blocked, "sector_blocked": sector_blocked, "duplicates": skipped, "discarded": discarded, "daily_cap_overflow": prod_overflow, "waiting": len(waiting)}
+
+    def _log_signals_safe(self, signals: List[dict], status: str, reasons: List[str] = None):
+        try:
+            if reasons is not None:
+                signals = [{**s, "skip_reasons": reasons} for s in signals]
+            self.db.log_signals(signals, status)
+        except Exception as e:
+            log.warning(f"[SIGNAL LOG] write failed: {e}")
 
     def _analyse_ticker(self, ticker: str) -> Optional[dict]:
         """Analyse a single ticker for signals across all horizons."""
         try:
-            df = yf.download(ticker, period="6mo", interval="1d", progress=False, multi_level_index=False)
+            df = md.download(ticker, period="6mo", interval="1d", progress=False, multi_level_index=False)
             if df is None or df.empty or len(df) < 50:
                 return None
             df = df.dropna()
@@ -2423,7 +2738,8 @@ class PaperTrader:
     # ----------------------------------------------------------
     # MONITOR
     # ----------------------------------------------------------
-    def monitor_open_positions(self, check_date: date = None) -> dict:
+    def monitor_open_positions(self, check_date: date = None, allow_expiry: bool = True) -> dict:
+        """allow_expiry=False (intraday slots) checks SL/target/gap only; expiries close at the final slot."""
         if check_date is None:
             check_date = date.today()
 
@@ -2431,6 +2747,12 @@ class PaperTrader:
         if not open_trades:
             log.info("No open positions")
             return {"checked": 0, "closed": 0}
+
+        blocked = _data_guard("monitor_open_positions")
+        if blocked:
+            return {"checked": 0, "closed": 0, "data_unavailable": True, "error": blocked}
+        if check_date == date.today():
+            md.prefetch_quotes({t["ticker"] for t in open_trades})
 
         log.info(f"MONITORING {len(open_trades)} positions for {check_date}")
 
@@ -2481,7 +2803,7 @@ class PaperTrader:
                             break
 
                     # Expiry check
-                    if not trade_closed and check_date >= expiry_dt:
+                    if not trade_closed and allow_expiry and check_date >= expiry_dt:
                         mask_exp = df.index <= expiry_dt
                         if mask_exp.any():
                             last_close = float(df.loc[mask_exp].iloc[-1]["Close"])
@@ -2499,7 +2821,7 @@ class PaperTrader:
                 log.warning(f"  Monitor error {ticker}: {e}")
 
         # --- Monitor shadow trades (#6) ---
-        shadow_closed = self._monitor_shadow_trades(check_date)
+        shadow_closed = self._monitor_shadow_trades(check_date, allow_expiry=allow_expiry)
 
         # --- TIER 1: Risk-based early exits ---
         risk_exits = self._apply_risk_exits(check_date)
@@ -2671,8 +2993,15 @@ class PaperTrader:
         open_price = trade.get("open_price_on_exit_day", None)  # may be absent
 
         if direction == "BULLISH":
+            gap_px = gap_exit_price(trade, open_price, PROD_GAP_EXIT_PCT)
+            if gap_px is not None:
+                return {"exit_price": gap_px, "exit_reason": "gap_down_exit_at_open",
+                        "actual_return_pct": self._calc_return(trade, gap_px, exit_date_str),
+                        "status": "LOST" if gap_px < trade["entry_price"] else "WON"}
             sl_hit = low <= sl
             tgt_hit = high >= target
+            # A gap below the SL fills at the open, not at the SL level
+            sl_fill = min(sl, open_price) if open_price is not None else sl
             if sl_hit and tgt_hit:
                 # C6: Both levels inside the candle — use open-price proximity to resolve.
                 # If open >= target: target was hit on the open (gap-up), award WIN.
@@ -2680,14 +3009,16 @@ class PaperTrader:
                 if open_price is not None and open_price >= target:
                     return {"exit_price": target, "exit_reason": "target_hit",
                             "actual_return_pct": self._calc_return(trade, target, exit_date_str), "status": "WON"}
-                return {"exit_price": sl, "exit_reason": "sl_hit",
-                        "actual_return_pct": self._calc_return(trade, sl, exit_date_str), "status": "LOST"}
+                return {"exit_price": sl_fill, "exit_reason": "sl_hit",
+                        "actual_return_pct": self._calc_return(trade, sl_fill, exit_date_str), "status": "LOST"}
             if sl_hit:
-                return {"exit_price": sl, "exit_reason": "sl_hit",
-                        "actual_return_pct": self._calc_return(trade, sl, exit_date_str), "status": "LOST"}
+                return {"exit_price": sl_fill, "exit_reason": "sl_hit",
+                        "actual_return_pct": self._calc_return(trade, sl_fill, exit_date_str), "status": "LOST"}
             if tgt_hit:
-                return {"exit_price": target, "exit_reason": "target_hit",
-                        "actual_return_pct": self._calc_return(trade, target, exit_date_str), "status": "WON"}
+                # A gap above the target fills at the open
+                tgt_fill = max(target, open_price) if open_price is not None else target
+                return {"exit_price": tgt_fill, "exit_reason": "target_hit",
+                        "actual_return_pct": self._calc_return(trade, tgt_fill, exit_date_str), "status": "WON"}
         else:
             sl_hit = high >= sl
             tgt_hit = low <= target
@@ -2710,13 +3041,14 @@ class PaperTrader:
                      exit_date_str: str = None) -> float:
         """Calculate net return after deducting the applicable trading cost.
 
-        Uses the two-tier cost model:
-          - Same-day (intraday):  0.07% round-trip  (SHORT_1d exits same day)
-          - Overnight/multi-day: 0.25% round-trip  (BTST, Swing 3/5/10d)
+        Same-day exits use the intraday cost; overnight holds use the broker
+        delivery cost model (trading_config.COST_MODEL) at the trade's
+        position value.
         """
         entry = trade["entry_price"]
         entry_date_str = trade.get("entry_date", "")
-        cost_pct = get_trade_cost_pct(entry_date_str, exit_date_str or "")
+        cost_pct = get_trade_cost_pct(entry_date_str, exit_date_str or "",
+                                      trade.get("position_value"))
         if trade["direction"] == "BULLISH":
             gross = (exit_price - entry) / entry * 100
         else:
@@ -2726,7 +3058,7 @@ class PaperTrader:
     # ----------------------------------------------------------
     # SHADOW TRADE MONITOR (#6)
     # ----------------------------------------------------------
-    def _monitor_shadow_trades(self, check_date: date = None) -> int:
+    def _monitor_shadow_trades(self, check_date: date = None, allow_expiry: bool = True) -> int:
         """Monitor shadow trades the same way as real trades, but without any action."""
         if check_date is None:
             check_date = date.today()
@@ -2745,7 +3077,7 @@ class PaperTrader:
                 earliest = min(date.fromisoformat(t["entry_date"]) for t in trades)
                 start_str = (earliest - timedelta(days=3)).strftime("%Y-%m-%d")
                 end_str = (check_date + timedelta(days=1)).strftime("%Y-%m-%d")
-                df = yf.download(ticker, start=start_str, end=end_str, progress=False, multi_level_index=False)
+                df = md.download(ticker, start=start_str, end=end_str, progress=False, multi_level_index=False)
                 if df.empty:
                     continue
                 df.index = pd.to_datetime(df.index).date
@@ -2761,7 +3093,9 @@ class PaperTrader:
                     for candle_date, row in relevant.iterrows():
                         h, l, c = float(row["High"]), float(row["Low"]), float(row["Close"])
                         d_str = candle_date.isoformat() if isinstance(candle_date, date) else str(candle_date)
-                        result = self._check_trade_exit(trade, h, l, c, exit_date_str=d_str)
+                        result = self._check_trade_exit(
+                            {**trade, "open_price_on_exit_day": float(row["Open"])},
+                            h, l, c, exit_date_str=d_str)
                         if result:
                             shadow_status = f"SHADOW_{result['status']}"
                             self.db.close_shadow_trade(
@@ -2773,7 +3107,7 @@ class PaperTrader:
                             trade_closed = True
                             break
 
-                    if not trade_closed and check_date >= expiry_dt:
+                    if not trade_closed and allow_expiry and check_date >= expiry_dt:
                         mask_exp = df.index <= expiry_dt
                         if mask_exp.any():
                             last_close = float(df.loc[mask_exp].iloc[-1]["Close"])
@@ -2789,6 +3123,181 @@ class PaperTrader:
                 log.warning(f"  Shadow monitor error {ticker}: {e}")
 
         return closed
+
+    # ----------------------------------------------------------
+    # HOURLY SLOTS: same-day LTP exits, pattern re-validation, orchestration
+    # ----------------------------------------------------------
+    @staticmethod
+    def _ltp_exit(trade: dict, ltp: float) -> Optional[Tuple[str, str]]:
+        """(exit_reason, status) if the live price breaches SL or target, else None."""
+        bull = (trade.get("direction") or "").upper() == "BULLISH"
+        if (ltp <= trade["sl_price"]) if bull else (ltp >= trade["sl_price"]):
+            return "sl_hit_intraday", "LOST"
+        if (ltp >= trade["target_price"]) if bull else (ltp <= trade["target_price"]):
+            return "target_hit_intraday", "WON"
+        return None
+
+    def _check_same_day_exits(self, today: date) -> dict:
+        """Check today's entries (real + shadow) against the live FYERS price.
+
+        Daily-candle monitoring only looks at bars after the entry date, so a trade
+        entered at 12:45 would otherwise be blind to an SL breach until tomorrow.
+        Exits fill at the observed LTP and are charged intraday cost.
+        """
+        d = today.isoformat()
+        trades = [t for t in self.db.get_open_trades() if t["entry_date"] == d]
+        shadows = [t for t in self.db.get_open_shadow_trades() if t["entry_date"] == d]
+        if not trades and not shadows:
+            return {"closed": 0, "shadow_closed": 0}
+        ltp = md.get_ltp({t["ticker"] for t in trades + shadows})
+        closed = shadow_closed = 0
+        for t in trades:
+            px = ltp.get(t["ticker"])
+            hit = self._ltp_exit(t, px) if px else None
+            if hit:
+                ret = self._calc_return(t, px, d)
+                self.db.close_trade(t["id"], px, d, hit[0], ret, hit[1])
+                closed += 1
+                log.info(f"  SAME-DAY EXIT: {t['ticker']} {hit[0]} @ {px:.2f} ({ret:+.2f}%)")
+        for t in shadows:
+            px = ltp.get(t["ticker"])
+            hit = self._ltp_exit(t, px) if px else None
+            if hit:
+                self.db.close_shadow_trade(t["id"], px, d, hit[0],
+                                           self._calc_return(t, px, d), f"SHADOW_{hit[1]}")
+                shadow_closed += 1
+        return {"closed": closed, "shadow_closed": shadow_closed}
+
+    def _revalidate_today_entries(self, today: date) -> int:
+        """At the final slot, exit today's earlier entries whose entry pattern has disappeared."""
+        d = today.isoformat()
+        stale = [t for t in self.db.get_open_trades()
+                 if t["entry_date"] == d and t.get("exec_mode")
+                 and (t.get("entry_scan_time") or PROD_FINAL_SLOT) < PROD_FINAL_SLOT]
+        if not stale:
+            return 0
+        ltp = md.get_ltp({t["ticker"] for t in stale})
+        exits = 0
+        for t in stale:
+            px = ltp.get(t["ticker"])
+            if not px:
+                continue
+            try:
+                res = self._analyse_ticker(t["ticker"]) or {}
+            except Exception as e:
+                log.warning(f"  Re-validate {t['ticker']} failed: {e}")
+                continue
+            if res.get("error"):
+                continue
+            now_pats = set(res.get("patterns_tradeable") or []) \
+                if res.get("direction") not in (None, "NO SIGNAL") else set()
+            entry_pats = {p.strip() for p in (t.get("patterns") or "").split(",") if p.strip()}
+            if entry_pats & now_pats:
+                continue
+            ret = self._calc_return(t, px, d)
+            self.db.close_trade(t["id"], px, d, "pattern_invalidated", ret,
+                                "WON" if ret > 0 else "LOST")
+            exits += 1
+            log.info(f"  PATTERN INVALIDATED: {t['ticker']} {sorted(entry_pats)} gone "
+                     f"@ {px:.2f} ({ret:+.2f}%)")
+        return exits
+
+    def run_slot(self, slot: str = None) -> dict:
+        """Run one scheduled slot and record its outcome in slot_runs (bot-health light)."""
+        slot = slot or current_slot()
+        started = datetime.now().isoformat(timespec="seconds")
+        try:
+            res = self._run_slot(slot)
+        except Exception as e:
+            log.exception(f"[SLOT {slot}] failed")
+            if slot in SCHEDULE_SLOTS:
+                self._record_slot_safe(slot, started, "error", f"{type(e).__name__}: {e}")
+                traqo_notify.notify("run_failure", f"❗ Traqo {slot} run failed",
+                                    f"{type(e).__name__}: {str(e)[:250]}", "/today")
+            raise
+        if res.get("skipped"):
+            return res
+        if res.get("data_unavailable"):
+            self._record_slot_safe(slot, started, "data_unavailable", res.get("error", ""))
+            traqo_notify.notify_once("login_needed", "login_needed", "🔑 FYERS login needed",
+                                     f"{slot} run skipped: {res.get('error', '')}"[:300], "/settings")
+            return res
+        self._record_slot_safe(slot, started, "ok", json.dumps(res, default=str)[:2000])
+        if slot == PROD_FINAL_SLOT:
+            self._notify_daily_summary(date.today())
+        return res
+
+    def _record_slot_safe(self, slot: str, started: str, status: str, detail: str) -> None:
+        try:
+            self.db.record_slot_run(date.today().isoformat(), slot, started, status, detail)
+        except Exception as e:
+            log.warning(f"[SLOT] could not record run: {e}")
+
+    def _notify_daily_summary(self, today: date) -> None:
+        try:
+            d = today.isoformat()
+            entered = self.db.conn.execute(
+                "SELECT COUNT(*) FROM trades WHERE entry_date=? AND exec_mode IS NOT NULL", (d,)
+            ).fetchone()[0]
+            rows = self.db.conn.execute(
+                "SELECT actual_return_pct, COALESCE(position_value, 0) FROM trades "
+                "WHERE exit_date=? AND exec_mode IS NOT NULL AND status NOT IN ('OPEN','CANCELLED')",
+                (d,)).fetchall()
+            pnl = sum((r[0] or 0) / 100 * r[1] for r in rows)
+            wins = sum(1 for r in rows if (r[0] or 0) > 0)
+            open_n = self.db.conn.execute(
+                "SELECT COUNT(*) FROM trades WHERE status='OPEN' AND exec_mode IS NOT NULL"
+            ).fetchone()[0]
+            traqo_notify.notify(
+                "daily_summary", f"📊 Traqo {d}: ₹{pnl:+,.0f}",
+                f"{entered} entered · {len(rows)} closed ({wins} won) · {open_n} open overnight",
+                "/today")
+        except Exception as e:
+            log.warning(f"[NOTIFY] daily summary failed: {e}")
+
+    def _run_slot(self, slot: str = None) -> dict:
+        """Run one scheduled slot (IST). Slot auto-detected from the clock when omitted.
+
+        09:20  monitor only (gap-down exits, SL/target on prior entries, warm daily cache)
+        12:45 / 13:45 / 14:45  same-day exits, monitor (no expiries), scan, enter within budget
+        15:10  same-day exits, pattern re-validation, full run (expiries, scan, fill, report, RAG)
+        """
+        slot = slot or current_slot()
+        today = date.today()
+        if slot is None or slot not in SCHEDULE_SLOTS:
+            log.info(f"[SLOT] {slot or datetime.now().strftime('%H:%M')} is outside the schedule {SCHEDULE_SLOTS}")
+            return {"slot": slot, "skipped": "outside schedule"}
+        if not is_trading_day(today):
+            log.info(f"[SLOT {slot}] {today} is not a trading day")
+            return {"slot": slot, "skipped": "holiday"}
+        blocked = _data_guard(f"slot {slot}")
+        if blocked:
+            return {"slot": slot, "data_unavailable": True, "error": blocked}
+        log.info(f"===== SLOT {slot} ({today}) =====")
+        self._slot = slot
+        try:
+            if slot == PROD_MONITOR_TIME:
+                warm = md.warm_daily(["^NSEI", *SCAN_TICKERS])
+                log.info(f"[SLOT {slot}] daily cache warm: {warm}")
+                mon = self.monitor_open_positions(today, allow_expiry=False)
+                return {"slot": slot, "warm": warm, "monitor": mon}
+            same_day = self._check_same_day_exits(today)
+            if slot == PROD_FINAL_SLOT:
+                reval = self._revalidate_today_entries(today)
+                summary = self.run()
+                summary.update({"slot": slot, "same_day_exits": same_day,
+                                "pattern_invalidated": reval})
+                return summary
+            mon = self.monitor_open_positions(today, allow_expiry=False)
+            scan = self.scan_preview(today)
+            appr = None
+            if PRODUCTION_PROFILE_ENABLED and PROD_AUTO_APPROVE and not scan.get("data_unavailable"):
+                appr = self.approve_signals(slot=slot)
+                appr.pop("kill_switch", None)
+            return {"slot": slot, "same_day_exits": same_day, "monitor": mon,
+                    "signals": scan.get("qualifying", 0), "approve": appr}
+        finally:
+            self._slot = None
 
     # ----------------------------------------------------------
     # DAILY REPORT
@@ -3532,6 +4041,49 @@ if __name__ == "__main__":
         print(f"[OK] Then approve: python paper_trader.py approve")
     elif cmd == "scan_preview":
         engine.scan_preview(date.today())
+    elif cmd == "kill_status":
+        ks = prod.kill_switch_status(engine.db.conn)
+        print(f"\nKill-switch: {'TRIPPED' if ks['tripped'] else 'OK'} | mode={EXECUTION_MODE}")
+        print(f"  Rolling PF: {ks['rolling_pf']} over {ks['rolling_n']} prod trades "
+              f"(min PF {prod.KILL_SWITCH_MIN_PF}, needs >= {prod.KILL_SWITCH_MIN_TRADES})")
+        print(f"  Drawdown: {ks['drawdown_pct']}% of capital")
+        for r in ks["reasons"]:
+            print(f"  ! {r}")
+    elif cmd == "prod_report":
+        rows = engine.db.conn.execute(
+            "SELECT entry_date, ticker, exec_mode, status, actual_return_pct, "
+            "COALESCE(position_value, ?) AS pv FROM trades WHERE exec_mode IS NOT NULL "
+            "AND status != 'CANCELLED' ORDER BY entry_date, id", (prod.PROD_POSITION_SIZE,)
+        ).fetchall()
+        closed = [r for r in rows if r["status"] != "OPEN" and r["actual_return_pct"] is not None]
+        wins = [r for r in closed if r["actual_return_pct"] > 0]
+        g = sum(r["actual_return_pct"] for r in wins)
+        l = -sum(r["actual_return_pct"] for r in closed if r["actual_return_pct"] <= 0)
+        pnl = sum(r["actual_return_pct"] / 100 * r["pv"] for r in closed)
+        print(f"\nBTST Core production report ({EXECUTION_MODE})")
+        print(f"  Trades: {len(rows)} total, {len(rows) - len(closed)} open, {len(closed)} closed")
+        if closed:
+            print(f"  Win rate: {len(wins) / len(closed) * 100:.1f}% | "
+                  f"PF: {(g / l) if l else float('inf'):.2f} | Net P&L: Rs {pnl:,.0f}")
+        by_slot = engine.db.conn.execute(
+            "SELECT COALESCE(entry_scan_time,'legacy') AS st, COUNT(*) AS n, "
+            "SUM(actual_return_pct > 0) AS w, "
+            "SUM(CASE WHEN actual_return_pct > 0 THEN actual_return_pct ELSE 0 END) AS g, "
+            "-SUM(CASE WHEN actual_return_pct <= 0 THEN actual_return_pct ELSE 0 END) AS l, "
+            "SUM(actual_return_pct / 100 * COALESCE(position_value, ?)) AS pnl "
+            "FROM trades WHERE exec_mode IS NOT NULL AND status NOT IN ('OPEN','CANCELLED') "
+            "AND actual_return_pct IS NOT NULL GROUP BY st ORDER BY st", (prod.PROD_POSITION_SIZE,)
+        ).fetchall()
+        if by_slot:
+            print("  By entry scan time:")
+            for r in by_slot:
+                pf = f"{r['g'] / r['l']:.2f}" if r["l"] else "inf"
+                print(f"    {r['st']:>6}: {r['n']:3d} closed | WR {r['w'] / r['n'] * 100:5.1f}% "
+                      f"| PF {pf:>5} | P&L Rs {r['pnl']:,.0f}")
+    elif cmd == "slot":
+        # slot [HH:MM] — run one scheduled slot; omit HH:MM to auto-detect from the clock
+        result = engine.run_slot(sys.argv[2] if len(sys.argv) > 2 else None)
+        print(json.dumps(result, indent=2, default=str))
     elif cmd == "approve":
         # approve all or specific indices: approve 0,1,3,5
         if len(sys.argv) > 2:
@@ -3541,6 +4093,8 @@ if __name__ == "__main__":
             print("\nApproving ALL pending signals...")
             result = engine.approve_signals()  # approve all
         print(f"[OK] Trades entered: {result.get('entered', 0)}")
+        print(f"[OK] Kill-blocked: {result.get('kill_blocked', 0)}")
+        print(f"[OK] Sector-blocked: {result.get('sector_blocked', 0)}")
         print(f"[OK] Duplicates skipped: {result.get('duplicates', 0)}")
         print(f"[OK] Discarded: {result.get('discarded', 0)}")
     elif cmd == "discard":
@@ -3610,4 +4164,4 @@ if __name__ == "__main__":
     elif cmd == "run":
         engine.run()
     else:
-        print(f"Unknown: {cmd}. Use: run|scan|scan_preview|approve|discard|monitor|risk_check|risk_exit|feedback|stats|purge|purge_date")
+        print(f"Unknown: {cmd}. Use: run|slot [HH:MM]|scan|scan_preview|approve|discard|monitor|risk_check|risk_exit|feedback|stats|purge|purge_date|kill_status|prod_report")

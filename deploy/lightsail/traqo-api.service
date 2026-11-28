@@ -1,0 +1,20 @@
+[Unit]
+Description=Traqo web API + PWA (port 8530)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/opt/traqo
+Environment=TZ=Asia/Kolkata PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8 TRAQO_LOCK_FILE=/tmp/traqo.lock TRUST_PROXY=1
+EnvironmentFile=-/opt/traqo/.env
+# Bound to the docker0 bridge: reachable by Caddy (host.docker.internal) and SSH tunnels, not the internet.
+ExecStartPre=/bin/sh -c 'for i in $(seq 30); do ip -4 addr show docker0 | grep -q 172.17.0.1 && exit 0; sleep 2; done; exit 1'
+ExecStart=/opt/traqo/.venv/bin/python traqo_api.py --host 172.17.0.1 --port 8530
+Restart=always
+RestartSec=5
+MemoryMax=400M
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

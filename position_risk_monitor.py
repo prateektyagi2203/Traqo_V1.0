@@ -25,7 +25,7 @@ from collections import defaultdict
 
 import numpy as np
 import pandas as pd
-import yfinance as yf
+import market_data as md
 
 from trading_config import (
     INSTRUMENT_SECTORS,
@@ -181,7 +181,7 @@ def _get_daily_data(ticker: str, lookback_days: int = 10) -> Optional[pd.DataFra
     try:
         end = datetime.now()
         start = end - timedelta(days=lookback_days + 15)   # extra buffer for weekends
-        df = yf.download(ticker, start=start.strftime("%Y-%m-%d"),
+        df = md.download(ticker, start=start.strftime("%Y-%m-%d"),
                          end=(end + timedelta(days=1)).strftime("%Y-%m-%d"),
                          progress=False, multi_level_index=False)
         if df is None or df.empty:
@@ -1015,13 +1015,13 @@ def check_nse_preopen_gap(open_trades: List[dict]) -> List[dict]:
 
     try:
         # Previous day close
-        prev_data = yf.download('^NSEI', period='2d', progress=False, multi_level_index=False)
+        prev_data = md.download('^NSEI', period='2d', progress=False, multi_level_index=False)
         if prev_data is None or len(prev_data) < 2:
             return []
         prev_close = float(prev_data['Close'].iloc[-2])
 
         # Today's open (first 5-minute candle)
-        open_data = yf.download('^NSEI', period='1d', interval='5m', progress=False, multi_level_index=False)
+        open_data = md.download('^NSEI', period='1d', interval='5m', progress=False, multi_level_index=False)
         if open_data is None or len(open_data) == 0:
             return []
         today_open = float(open_data['Open'].iloc[0])

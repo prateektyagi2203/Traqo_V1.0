@@ -49,8 +49,19 @@ class StatisticalPredictor:
         print("  Loading statistical predictor...", flush=True)
         self._load_feedback()
 
-        with open(docs_path, "r") as f:
-            raw_docs = json.load(f)
+        raw_total = None
+        if docs_path == RAG_DOCS_PATH and os.getenv("TRAQO_RAW_CORPUS") != "1":
+            # Memory-lean path: pre-filtered JSONL streamed into __slots__ docs
+            import slim_docs
+            if slim_docs.is_stale() and os.path.exists(slim_docs.RAW_PATH):
+                print("  Building slim corpus (raw corpus is newer)...", flush=True)
+                slim_docs.build()
+            raw_docs, raw_total = slim_docs.load()
+        else:
+            with open(docs_path, "r") as f:
+                raw_docs = json.load(f)
+        if raw_total is None:
+            raw_total = len(raw_docs)
 
         # Filter docs: exclude VIX, non-allowed instruments, non-allowed timeframes,
         # and docs without outcomes
@@ -123,7 +134,8 @@ class StatisticalPredictor:
             sector = d.get("sector") or INSTRUMENT_SECTORS.get(d.get("instrument", ""), "unknown")
             self.sector_index[sector].add(i)
 
-        print(f"  Loaded {len(self.docs)} docs (excluded {len(raw_docs) - len(self.docs)} total)")
+        del raw_docs
+        print(f"  Loaded {len(self.docs)} docs (excluded {raw_total - len(self.docs)} total)")
         print(f"  Sectors indexed: {len(self.sector_index)} unique sectors")
         print(f"    - Timeframe filtered: {n_tf_filtered} (allowed: {ALLOWED_TIMEFRAMES})")
         print(f"    - Instrument filtered: {n_inst_filtered} (allowed: {len(ALLOWED_INSTRUMENTS)} instruments)")

@@ -320,6 +320,20 @@ Notes:
 - **Predictions** — latest signals from the statistical predictor
 - **System** — config, model status, data freshness
 
+### Traqo PWA — BTST production desk (port 8530)
+Installable phone/desktop app served by `traqo_api.py` (stdlib HTTP server) from `web/dist`.
+Pages: Dashboard, Today (scan slots), Signals, Positions (manual exit), Trades & Journal (Excel export),
+Performance, Go-Live Gate, Alerts, Settings (FYERS/Kite login, kill-switch, push), Help.
+
+```bash
+cd web && npm ci && npm run build   # Node 22+; output in web/dist
+cd .. && python traqo_api.py        # → http://127.0.0.1:8530
+```
+For frontend development run `npm run dev` in `web/` (proxies `/api`, `/auth`, `/web` to port 8530).
+Set `APP_PASSWORD` and `SESSION_SECRET` in `.env` before exposing the API beyond localhost.
+Without `APP_PASSWORD`, requests arriving through a reverse proxy (`X-Forwarded-For`) are refused.
+Production deployment (shared Lightsail, systemd timers, Caddy): [deploy/lightsail/README.md](deploy/lightsail/README.md).
+
 ---
 
 ## Troubleshooting

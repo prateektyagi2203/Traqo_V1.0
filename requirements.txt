@@ -45,3 +45,10 @@ openpyxl>=3.1
 tqdm>=4.66
 python-dateutil>=2.9
 requests>=2.32
+
+# --- Brokers (production: FYERS data + Zerodha execution; not needed in PAPER mode) ---
+kiteconnect>=5.0
+fyers-apiv3>=3.1
+
+# --- Web API / PWA push (traqo_api.py, traqo_notify.py) ---
+pywebpush>=2.0

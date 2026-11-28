@@ -1,0 +1,9 @@
+# Copy to ~/Arbitrage-Bot/docker-compose.override.yml (untracked there; `docker compose` merges it automatically).
+# Swaps Caddy's config for Caddyfile.local (same target path, so it replaces the tracked mount) and lets
+# the container reach the host-side Traqo API on the docker0 bridge.
+services:
+  caddy:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./deploy/Caddyfile.local:/etc/caddy/Caddyfile:ro
