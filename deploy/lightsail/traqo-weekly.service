@@ -1,0 +1,14 @@
+[Unit]
+Description=Traqo weekly report notification
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/traqo
+Environment=TZ=Asia/Kolkata PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8
+EnvironmentFile=-/opt/traqo/.env
+ExecStart=/opt/traqo/.venv/bin/python traqo_weekly.py
+StandardOutput=append:/opt/traqo/paper_trades/scheduler.log
+StandardError=append:/opt/traqo/paper_trades/scheduler.log
+Nice=19
+MemoryMax=300M

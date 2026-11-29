@@ -9,6 +9,7 @@ Traqo shares the Arbitrage bot's Lightsail instance: Ubuntu 24.04, 2 vCPU, 2 GB 
 | Public HTTPS | Arbitrage's Caddy container → `host.docker.internal:8530` for `traqo.ptlabs.in` |
 | Excel export 17:45 IST | `traqo-export.timer` → `/opt/traqo/exports/traqo_export_latest.xlsx` (also downloadable from the PWA) |
 | DB backup 18:00 IST | `traqo-backup.timer` → `/opt/traqo/backups/paper_trades_YYYY-MM-DD.db.gz`, kept for 30 days |
+| Weekly report Fri 18:30 IST | `traqo-weekly.timer` → `traqo_weekly.py` (7-day P&L, win rate, PF, open count, skipped slots) as a `weekly_report` notification |
 | Logs | `/opt/traqo/paper_trades/scheduler.log`, `journalctl -u traqo-api` |
 
 ## Install / update
