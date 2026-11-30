@@ -252,7 +252,6 @@ export function SettingsPage({ setKillOpen }: { setKillOpen: (v: boolean) => voi
           {s ? (
             <div className="px-3 py-1">
               <KV k="Mode" v={<Tag tone={s.mode === 'LIVE' ? 'loss' : 'info'}>{s.mode}</Tag>} />
-              <KV k="Capital" v={inr(s.capital)} />
               <KV k="Horizons" v={s.strategy.horizons.join(', ')} />
               <KV k="Min confidence" v={s.strategy.min_confidence} />
               <KV k="Position size" v={`${inr(s.sizing.core)} core · ${inr(s.sizing.reduced)} reduced · ${inr(s.sizing.ramp)} for first ${s.sizing.ramp_trades} trades`} />

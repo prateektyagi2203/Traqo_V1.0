@@ -94,7 +94,7 @@ export function PerformancePage() {
         <Stat label="Profit factor" value={num(s?.profit_factor)} sub="Σ net wins ÷ Σ net losses (%)" />
         <Stat label="Avg trade (net)" value={pct(s?.avg_return_pct)} sub={`win ${pct(s?.avg_win_pct)} · loss ${pct(s?.avg_loss_pct)}`} />
         <Stat label="Best / worst" value={<span className="text-base"><Pnl value={s?.best_rs} /> / <Pnl value={s?.worst_rs} /></span>} />
-        <Stat label="Max drawdown" value={inr(-(s?.max_drawdown_rs ?? 0))} tone={(s?.max_drawdown_rs ?? 0) > 0 ? 'loss' : 'default'} sub={`${num(s?.max_drawdown_pct)}% of capital`} />
+        <Stat label="Max drawdown" value={inr(-(s?.max_drawdown_rs ?? 0))} tone={(s?.max_drawdown_rs ?? 0) > 0 ? 'loss' : 'default'} sub={`${num(s?.max_drawdown_pct)}% drawdown`} />
       </div>
 
       <div className="grid shrink-0 grid-cols-1 gap-2 lg:grid-cols-3">
