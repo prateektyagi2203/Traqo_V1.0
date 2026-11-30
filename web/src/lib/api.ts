@@ -305,6 +305,7 @@ export type NotificationKind =
   | 'sl_exit'
   | 'kill_switch'
   | 'login_needed'
+  | 'bot_ready'
   | 'run_failure'
   | 'daily_summary'
   | 'weekly_report'

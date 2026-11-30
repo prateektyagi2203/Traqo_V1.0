@@ -37,6 +37,7 @@ CATEGORIES: Dict[str, tuple] = {
     "sl_exit": ("Stop-loss or gap-down exit", True),
     "kill_switch": ("Kill-switch tripped", True),
     "login_needed": ("FYERS / Kite login needed", True),
+    "bot_ready": ("Morning readiness check (09:00)", True),
     "run_failure": ("Missed or failed scan", True),
     "daily_summary": ("Daily summary (after 15:10 run)", True),
     "weekly_report": ("Weekly report", True),

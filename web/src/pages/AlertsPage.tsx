@@ -18,6 +18,7 @@ const KIND_TONE: Partial<Record<NotificationKind, 'profit' | 'loss' | 'warn' | '
   sl_exit: 'loss',
   kill_switch: 'loss',
   login_needed: 'warn',
+  bot_ready: 'info',
   run_failure: 'loss',
   daily_summary: 'muted',
   weekly_report: 'muted',

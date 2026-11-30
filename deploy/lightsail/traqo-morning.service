@@ -1,0 +1,18 @@
+[Unit]
+Description=Traqo morning nudge (FYERS login reminder / bot ready)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/traqo
+Environment=TZ=Asia/Kolkata PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8
+EnvironmentFile=-/opt/traqo/.env
+ExecStart=/opt/traqo/.venv/bin/python morning_reminder.py
+StandardOutput=append:/opt/traqo/paper_trades/scheduler.log
+StandardError=append:/opt/traqo/paper_trades/scheduler.log
+TimeoutStartSec=2min
+Nice=19
+CPUWeight=20
+MemoryMax=300M
