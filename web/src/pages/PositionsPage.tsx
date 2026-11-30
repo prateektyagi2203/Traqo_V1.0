@@ -120,7 +120,7 @@ export function PositionsPage() {
         <Stat label="Open" value={d?.positions.length ?? 0} sub={`${prodCount} production`} />
         <Stat label="Unrealised (net)" value={<Pnl value={d?.unrealised_rs ?? 0} />} tone={toneOf(d?.unrealised_rs)} sub="after estimated charges" />
         <Stat label="Deployed" value={inr(d?.deployed_rs ?? 0)} sub={`of ${inr(d?.capital ?? 0)} capital`} />
-        <Stat label="Quotes" value={<Tag tone={d?.quotes_live ? 'profit' : 'warn'}>{d?.quotes_live ? 'FYERS LIVE' : 'NO QUOTES'}</Tag>} sub={d?.quotes_live ? 'refreshes every 30 s' : 'log in to FYERS for live prices'} />
+        <Stat label="Quotes" value={<Tag tone={d?.quotes_live ? 'profit' : 'warn'}>{d?.quotes_live ? 'FYERS LIVE' : 'NO QUOTES'}</Tag>} sub={d?.quotes_live ? (d.positions.length ? 'refreshes every 30 s' : 'FYERS connected · no open positions') : d?.fyers_ready ? 'FYERS connected but prices unavailable — retrying' : 'log in to FYERS for live prices'} />
       </div>
       <Panel title="Open positions" className="shrink-0">
         <DataTable columns={cols} rows={d?.positions ?? []} rowKey={(p) => p.id} emptyMessage="No open positions" />

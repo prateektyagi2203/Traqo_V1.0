@@ -123,6 +123,7 @@ export interface PositionsView {
   positions: Position[]
   unrealised_rs: number
   quotes_live: boolean
+  fyers_ready?: boolean
   deployed_rs: number
   capital: number
 }

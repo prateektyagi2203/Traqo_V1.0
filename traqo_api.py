@@ -523,7 +523,9 @@ def api_positions(req) -> dict:
         t.update(_unrealised(t, ltp.get(t["ticker"])))
         t.pop("indicators_json", None)
     total = sum(t["unrealised_rs"] or 0 for t in opens)
-    return {"positions": opens, "unrealised_rs": round(total, 0), "quotes_live": bool(ltp),
+    fyers_ready = bool(md.ready()[0])
+    return {"positions": opens, "unrealised_rs": round(total, 0),
+            "quotes_live": bool(ltp) if opens else fyers_ready, "fyers_ready": fyers_ready,
             "deployed_rs": round(sum(t["position_value_used"] for t in opens if t["production"]), 0),
             "capital": PROD_CAPITAL}
 
