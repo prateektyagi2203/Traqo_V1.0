@@ -121,7 +121,7 @@ export function DashboardPage() {
             ) : (
               <>
                 <div className="mb-1 flex justify-between text-[12px]">
-                  <span>{t.uncapped ? 'Entries today (no cap)' : 'Entries used'}</span>
+                  <span>{t.uncapped ? 'Entries today' : 'Entries used'}</span>
                   <span className="num">{t.uncapped ? t.used : `${t.used} / ${t.cap}`}</span>
                 </div>
                 {!t.uncapped && <Meter value={t.used} max={t.cap} tone="info" />}

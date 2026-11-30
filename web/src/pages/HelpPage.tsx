@@ -33,7 +33,7 @@ export function HelpPage() {
             <li>Blocked patterns and sectors are never traded, however strong the signal.</li>
             <li>
               Size: {s ? `${inr(s.sizing.core)} per core trade, ${inr(s.sizing.reduced)} reduced, ${inr(s.sizing.ramp)} for the first ${s.sizing.ramp_trades} trades` : '—'}.{' '}
-              {s?.sizing.uncapped ? 'Paper mode: every qualifying signal is entered, with no daily limit (max 4 open per sector).' : `At most ${s?.sizing.max_trades_per_day ?? '—'} entries a day.`}
+              {s?.sizing.uncapped ? 'Every qualifying signal is entered, with no daily limit (max 4 open per sector).' : `At most ${s?.sizing.max_trades_per_day ?? '—'} entries a day.`}
             </li>
             <li>All returns and P&L in the app are <b>net of brokerage, STT, stamp duty and exchange charges</b>.</li>
           </ul>
@@ -46,7 +46,8 @@ export function HelpPage() {
               exits at the open.
             </li>
             <li>
-              <b>Scan slots {slots}</b> — each slot may take up to its budget of new entries; unused budget rolls forward. No entries after{' '}
+              <b>Scan slots {slots}</b> —{' '}
+              {s?.sizing.uncapped ? 'each slot enters every qualifying signal.' : 'each slot may take up to its budget of new entries; unused budget rolls forward.'} No entries after{' '}
               {s?.schedule.entry_cutoff ?? '—'}.
             </li>
             <li>A slot with no successful run 15 minutes after its time shows as “missed” on the Today page; failed scans raise a notification.</li>
@@ -107,7 +108,7 @@ export function HelpPage() {
             days with profit factor ≥ {s?.gate.min_pf ?? '—'}, no kill-switch trip and no infrastructure failures. Only then switch{' '}
             <code>EXECUTION_MODE=LIVE</code> on the server.
           </p>
-          <p className="text-muted-foreground">Signal labels: taken = bought; waiting = slot budget or core-only window; rejected = failed filters or gate; blocked = risk rule; overflow shadow = daily cap reached, tracked on paper only.</p>
+          <p className="text-muted-foreground">Signal labels: taken = bought; rejected = failed filters or gate; blocked = risk rule (sector limit, kill-switch, cut-off); duplicate = stock already entered today.{s?.sizing.uncapped ? '' : ' Waiting = held for a later slot (budget or core-only window); overflow shadow = daily cap reached, tracked on paper only.'}</p>
         </Section>
       </div>
     </Page>

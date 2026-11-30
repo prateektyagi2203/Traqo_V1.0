@@ -35,7 +35,7 @@ function SlotCard({ s, catchUp, reload, uncapped }: { s: SlotRow; catchUp: Catch
       <div className="mb-1 flex items-center justify-between gap-2">
         <div className="flex items-baseline gap-2">
           <span className="num text-[15px] font-semibold">{s.slot}</span>
-          <span className="text-[11px] text-muted-foreground">{s.kind === 'monitor' ? 'exit monitor' : uncapped ? 'scan · no cap' : `scan · budget ${s.budget}${s.core_only ? ' · core only' : ''}`}</span>
+          <span className="text-[11px] text-muted-foreground">{s.kind === 'monitor' ? 'exit monitor' : uncapped ? 'scan' : `scan · budget ${s.budget}${s.core_only ? ' · core only' : ''}`}</span>
         </div>
         <Tag tone={STATE_TONE[s.state] ?? 'muted'}>{s.state.replace('_', ' ')}</Tag>
       </div>
@@ -96,9 +96,9 @@ export function TodayPage() {
       {t?.trading_day ? <RunMissedBar info={t.catch_up} reload={reload} /> : null}
       <div className="grid shrink-0 grid-cols-2 gap-2 md:grid-cols-4">
         <Stat
-          label={t?.uncapped ? 'Entries today (no cap)' : 'Entries used'}
+          label={t?.uncapped ? 'Entries today' : 'Entries used'}
           value={t?.uncapped ? `${t?.used ?? 0}` : `${t?.used ?? 0} / ${t?.cap ?? 0}`}
-          sub={t?.uncapped ? 'paper: every qualifying signal' : <Meter value={t?.used ?? 0} max={t?.cap ?? 1} tone="info" />}
+          sub={t?.uncapped ? 'all qualifying signals' : <Meter value={t?.used ?? 0} max={t?.cap ?? 1} tone="info" />}
         />
         <Stat label="Realised today" value={<Pnl value={t?.realised_pnl_rs ?? 0} />} tone={toneOf(t?.realised_pnl_rs)} sub={`${t?.exits.length ?? 0} exits`} />
         <Stat label="Open positions" value={t?.open_positions ?? 0} sub="carried overnight (BTST)" />

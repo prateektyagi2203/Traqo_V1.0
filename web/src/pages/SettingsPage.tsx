@@ -256,10 +256,16 @@ export function SettingsPage({ setKillOpen }: { setKillOpen: (v: boolean) => voi
               <KV k="Horizons" v={s.strategy.horizons.join(', ')} />
               <KV k="Min confidence" v={s.strategy.min_confidence} />
               <KV k="Position size" v={`${inr(s.sizing.core)} core · ${inr(s.sizing.reduced)} reduced · ${inr(s.sizing.ramp)} for first ${s.sizing.ramp_trades} trades`} />
-              <KV k="Max entries / day" v={s.sizing.uncapped ? 'No cap (paper)' : s.sizing.max_trades_per_day} />
-              <KV k="Slots (budget)" v={s.sizing.uncapped ? 'No per-slot budget (paper)' : Object.entries(s.schedule.slots).map(([t, b]) => `${t}·${b}`).join('  ')} />
+              {s.sizing.uncapped ? (
+                <KV k="Scan slots" v={Object.keys(s.schedule.slots).join('  ')} />
+              ) : (
+                <>
+                  <KV k="Max entries / day" v={s.sizing.max_trades_per_day} />
+                  <KV k="Slots (budget)" v={Object.entries(s.schedule.slots).map(([t, b]) => `${t}·${b}`).join('  ')} />
+                </>
+              )}
               <KV k="Exit monitor" v={`${s.schedule.monitor} · gap exit ≥ ${s.schedule.gap_exit_pct}%`} />
-              <KV k="Core-only before" v={s.sizing.uncapped ? 'Off (paper)' : s.schedule.core_only_before} />
+              {!s.sizing.uncapped && <KV k="Core-only before" v={s.schedule.core_only_before} />}
               <KV k="Entry cut-off" v={s.schedule.entry_cutoff} />
               <KV k="Go-live gate" v={`≥ ${s.gate.min_trades} trades · PF ≥ ${s.gate.min_pf} · ≥ ${s.gate.min_days} days`} />
               <div className="py-1.5 text-[11px]">

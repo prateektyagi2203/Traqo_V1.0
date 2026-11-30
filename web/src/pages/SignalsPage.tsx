@@ -94,8 +94,7 @@ export function SignalsPage() {
       <p className="text-[11px] text-muted-foreground">
         Every candidate the scanner found is logged with its outcome. <b>Rejected</b> = failed the BTST Core rules (horizon, pattern, sector, confidence)
         and a sample is shadow-tracked. <b>Blocked</b> = passed the rules but a risk guard stopped it (kill-switch, loss limits, sector limit, cut-off).{' '}
-        <b>Waiting</b> = valid but held for a later slot (core-only window or slot budget full). <b>Overflow shadow</b> = daily cap reached at the final
-        slot. <b>Duplicate</b> = stock already entered today.
+        <b>Waiting</b> and <b>Overflow shadow</b> are only seen in LIVE mode or on earlier days (slot budget / daily cap, now removed for paper). <b>Duplicate</b> = stock already entered today.
       </p>
     </Page>
   )

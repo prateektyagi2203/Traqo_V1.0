@@ -35,7 +35,7 @@ function ConfirmDialog({ info, onClose, onStarted }: { info: CatchUp; onClose: (
       <p className="mb-3 text-[12px] text-muted-foreground">
         {monitor
           ? 'This runs the exit monitor only (gap-down exits, stop-loss / target checks). No new entries.'
-          : `This runs the ${info.slot} slot exactly like the automatic run: same filters, ranking, daily budget and kill-switch. ${
+          : `This runs the ${info.slot} slot exactly like the automatic run: same filters, ranking and kill-switch. ${
               status?.mode === 'LIVE' ? 'Real Kite orders will be placed for any entries.' : 'Paper mode: entries are recorded only.'
             }`}
       </p>
