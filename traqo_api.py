@@ -453,7 +453,8 @@ def api_today(req) -> dict:
                 detail = rs[-1]["detail"]
         slots.append({
             "slot": s, "kind": "monitor" if s == PROD_MONITOR_TIME else ("final" if s == PROD_FINAL_SLOT else "scan"),
-            "budget": PROD_SCAN_SLOTS.get(s, 0), "core_only": s < PROD_CORE_ONLY_BEFORE and s in PROD_SCAN_SLOTS,
+            "budget": PROD_SCAN_SLOTS.get(s, 0),
+            "core_only": s < PROD_CORE_ONLY_BEFORE and s in PROD_SCAN_SLOTS and not prod.uncapped_entries(),
             "state": slot_state(rs, s, day, now),
             "runs": [{k: r[k] for k in ("started_at", "finished_at", "status")} for r in rs],
             "signals": dict(sig_counts.get(s, {})),
@@ -462,7 +463,7 @@ def api_today(req) -> dict:
         })
     realised = sum(t.get("net_pnl_rs") or 0 for t in exits)
     return {"date": d, "trading_day": is_trading_day(day), "phase": market_phase(now),
-            "slots": slots, "used": len(entries), "cap": PROD_MAX_TRADES_PER_DAY,
+            "slots": slots, "used": len(entries), "cap": PROD_MAX_TRADES_PER_DAY, "uncapped": prod.uncapped_entries(),
             "entries": entries, "exits": exits, "realised_pnl_rs": round(realised, 0),
             "open_positions": open_n, "cutoff": ENTRY_CUTOFF_IST, "catch_up": catch_up}
 
@@ -725,7 +726,7 @@ def api_settings(req) -> dict:
                      "blocked_sectors": sorted(PROD_BLOCKED_SECTORS)},
         "sizing": {"core": PROD_POSITION_SIZE, "reduced": PROD_REDUCED_POSITION_SIZE,
                    "ramp": PROD_RAMP_POSITION_SIZE, "ramp_trades": PROD_RAMP_TRADES,
-                   "max_trades_per_day": PROD_MAX_TRADES_PER_DAY},
+                   "max_trades_per_day": PROD_MAX_TRADES_PER_DAY, "uncapped": prod.uncapped_entries()},
         "schedule": {"monitor": PROD_MONITOR_TIME, "slots": PROD_SCAN_SLOTS, "final": PROD_FINAL_SLOT,
                      "core_only_before": PROD_CORE_ONLY_BEFORE, "entry_cutoff": ENTRY_CUTOFF_IST,
                      "gap_exit_pct": PROD_GAP_EXIT_PCT},

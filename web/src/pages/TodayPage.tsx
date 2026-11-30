@@ -27,7 +27,7 @@ const STATE_HELP: Partial<Record<SlotState, string>> = {
   due: 'Scheduled time has passed; the run should start within a minute.',
 }
 
-function SlotCard({ s, catchUp, reload }: { s: SlotRow; catchUp: CatchUp | null | undefined; reload: () => void }) {
+function SlotCard({ s, catchUp, reload, uncapped }: { s: SlotRow; catchUp: CatchUp | null | undefined; reload: () => void; uncapped?: boolean }) {
   const counts = Object.entries(s.signals)
   const showRun = !!catchUp && catchUp.slot === s.slot && ['missed', 'failed', 'data_unavailable'].includes(s.state)
   return (
@@ -35,7 +35,7 @@ function SlotCard({ s, catchUp, reload }: { s: SlotRow; catchUp: CatchUp | null 
       <div className="mb-1 flex items-center justify-between gap-2">
         <div className="flex items-baseline gap-2">
           <span className="num text-[15px] font-semibold">{s.slot}</span>
-          <span className="text-[11px] text-muted-foreground">{s.kind === 'monitor' ? 'exit monitor' : `scan · budget ${s.budget}${s.core_only ? ' · core only' : ''}`}</span>
+          <span className="text-[11px] text-muted-foreground">{s.kind === 'monitor' ? 'exit monitor' : uncapped ? 'scan · no cap' : `scan · budget ${s.budget}${s.core_only ? ' · core only' : ''}`}</span>
         </div>
         <Tag tone={STATE_TONE[s.state] ?? 'muted'}>{s.state.replace('_', ' ')}</Tag>
       </div>
@@ -95,7 +95,11 @@ export function TodayPage() {
       <ErrorLine error={error} />
       {t?.trading_day ? <RunMissedBar info={t.catch_up} reload={reload} /> : null}
       <div className="grid shrink-0 grid-cols-2 gap-2 md:grid-cols-4">
-        <Stat label="Entries used" value={`${t?.used ?? 0} / ${t?.cap ?? 0}`} sub={<Meter value={t?.used ?? 0} max={t?.cap ?? 1} tone="info" />} />
+        <Stat
+          label={t?.uncapped ? 'Entries today (no cap)' : 'Entries used'}
+          value={t?.uncapped ? `${t?.used ?? 0}` : `${t?.used ?? 0} / ${t?.cap ?? 0}`}
+          sub={t?.uncapped ? 'paper: every qualifying signal' : <Meter value={t?.used ?? 0} max={t?.cap ?? 1} tone="info" />}
+        />
         <Stat label="Realised today" value={<Pnl value={t?.realised_pnl_rs ?? 0} />} tone={toneOf(t?.realised_pnl_rs)} sub={`${t?.exits.length ?? 0} exits`} />
         <Stat label="Open positions" value={t?.open_positions ?? 0} sub="carried overnight (BTST)" />
         <Stat label="Entry cut-off" value={t?.cutoff ?? '—'} sub="no new entries after this" />
@@ -107,7 +111,7 @@ export function TodayPage() {
       ) : (
         <div className="grid shrink-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
           {(t?.slots ?? []).map((s) => (
-            <SlotCard key={s.slot} s={s} catchUp={t?.catch_up} reload={reload} />
+            <SlotCard key={s.slot} s={s} catchUp={t?.catch_up} reload={reload} uncapped={t?.uncapped} />
           ))}
         </div>
       )}

@@ -121,12 +121,10 @@ export function DashboardPage() {
             ) : (
               <>
                 <div className="mb-1 flex justify-between text-[12px]">
-                  <span>Entries used</span>
-                  <span className="num">
-                    {t.used} / {t.cap}
-                  </span>
+                  <span>{t.uncapped ? 'Entries today (no cap)' : 'Entries used'}</span>
+                  <span className="num">{t.uncapped ? t.used : `${t.used} / ${t.cap}`}</span>
                 </div>
-                <Meter value={t.used} max={t.cap} tone="info" />
+                {!t.uncapped && <Meter value={t.used} max={t.cap} tone="info" />}
                 <div className="mt-3 flex flex-wrap gap-1.5">
                   {t.slots.map((sl) => (
                     <Tag key={sl.slot} tone={sl.state === 'done' ? 'profit' : ['failed', 'missed', 'data_unavailable'].includes(sl.state) ? 'loss' : sl.state === 'due' ? 'warn' : 'muted'}>

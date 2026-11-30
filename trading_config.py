@@ -374,6 +374,7 @@ PROD_CORE_PATTERNS = HORIZON_PATTERN_WHITELIST["BTST_1d"]
 PROD_BLOCKED_PATTERNS = {"hammer", "belt_hold_bullish", "homing_pigeon"}
 PROD_CAPITAL = 300_000                      # ₹3L deployed
 PROD_MAX_TRADES_PER_DAY = 6                 # cap, not a quota — best N by rank
+PAPER_UNCAPPED_ENTRIES = True               # PAPER only: enter every qualifying signal (no slot budget, daily cap or core-only window); ignored in LIVE
 PROD_POSITION_SIZE = 50_000                 # ₹ per core-pattern trade
 PROD_REDUCED_POSITION_SIZE = 25_000         # ₹ per non-core trade
 PROD_RAMP_POSITION_SIZE = 25_000            # ₹ cap per trade during initial live ramp

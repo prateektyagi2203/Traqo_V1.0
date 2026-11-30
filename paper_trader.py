@@ -2311,7 +2311,7 @@ class PaperTrader:
         blocked_log = []
         tickers_today = set()
         final_slot = slot is None or slot >= PROD_FINAL_SLOT
-        core_only = slot is not None and slot < PROD_CORE_ONLY_BEFORE
+        core_only = slot is not None and slot < PROD_CORE_ONLY_BEFORE and not prod.uncapped_entries()
         if PRODUCTION_PROFILE_ENABLED:
             prod_kill = prod.kill_switch_status(self.db.conn)
             if prod_kill["tripped"]:
@@ -2341,7 +2341,11 @@ class PaperTrader:
             day_cap = min(PROD_SCAN_SLOTS.get(slot, prod.PROD_MAX_TRADES_PER_DAY),
                           prod.PROD_MAX_TRADES_PER_DAY) if slot else prod.PROD_MAX_TRADES_PER_DAY
             prod_slots = max(0, day_cap - already)
-            if slot:
+            if prod.uncapped_entries():
+                prod_slots = len(approved_indices)
+                log.info(f"[SLOT {slot}] uncapped (paper): entering all {prod_slots} qualifying signal(s), "
+                         f"{already} entered today")
+            elif slot:
                 log.info(f"[SLOT {slot}] budget: {prod_slots} new (cumulative cap {day_cap}, "
                          f"{already} entered today){' — core patterns only' if core_only else ''}")
 

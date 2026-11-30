@@ -15,7 +15,7 @@ from trading_config import (
     PROD_HORIZONS, PROD_MIN_CONFIDENCE, PROD_ALLOWED_REGIMES,
     PROD_ALLOWED_TIER_PREFIXES, PROD_BLOCKED_SECTORS,
     PROD_CORE_PATTERNS, PROD_BLOCKED_PATTERNS,
-    PROD_CAPITAL, PROD_MAX_TRADES_PER_DAY,
+    PROD_CAPITAL, PROD_MAX_TRADES_PER_DAY, PAPER_UNCAPPED_ENTRIES,
     PROD_POSITION_SIZE, PROD_REDUCED_POSITION_SIZE,
     PROD_RAMP_POSITION_SIZE, PROD_RAMP_TRADES,
     KILL_SWITCH_ROLLING_N, KILL_SWITCH_MIN_PF, KILL_SWITCH_MIN_TRADES,
@@ -77,6 +77,11 @@ def evaluate(signal: dict) -> Tuple[bool, List[str]]:
     if blocked:
         reasons.append(f"PROD: blocked pattern(s) {sorted(blocked)}")
     return not reasons, reasons
+
+
+def uncapped_entries() -> bool:
+    """Paper trading enters every qualifying signal; the slot budgets and daily cap apply only in LIVE."""
+    return bool(PAPER_UNCAPPED_ENTRIES) and EXECUTION_MODE != "LIVE"
 
 
 def rank_key(signal: dict):

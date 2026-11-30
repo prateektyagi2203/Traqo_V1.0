@@ -155,6 +155,7 @@ export interface TodayView {
   slots: SlotRow[]
   used: number
   cap: number
+  uncapped?: boolean
   entries: Trade[]
   exits: Trade[]
   realised_pnl_rs: number
@@ -328,7 +329,7 @@ export interface SettingsView {
     blocked_patterns: string[]
     blocked_sectors: string[]
   }
-  sizing: { core: number; reduced: number; ramp: number; ramp_trades: number; max_trades_per_day: number }
+  sizing: { core: number; reduced: number; ramp: number; ramp_trades: number; max_trades_per_day: number; uncapped?: boolean }
   schedule: {
     monitor: string
     slots: Record<string, number>

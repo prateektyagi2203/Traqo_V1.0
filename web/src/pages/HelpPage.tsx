@@ -27,12 +27,13 @@ export function HelpPage() {
           </p>
           <ul>
             <li>
-              Core patterns: {s ? s.strategy.core_patterns.map(humanize).join(', ') : '—'}. Before {s?.schedule.core_only_before ?? '—'} only these are accepted.
+              Core patterns: {s ? s.strategy.core_patterns.map(humanize).join(', ') : '—'}.{' '}
+              {s?.sizing.uncapped ? 'Core patterns get the larger size; other qualifying patterns are also accepted at every scan.' : `Before ${s?.schedule.core_only_before ?? '—'} only these are accepted.`}
             </li>
             <li>Blocked patterns and sectors are never traded, however strong the signal.</li>
             <li>
-              Size: {s ? `${inr(s.sizing.core)} per core trade, ${inr(s.sizing.reduced)} reduced, ${inr(s.sizing.ramp)} for the first ${s.sizing.ramp_trades} trades` : '—'}.
-              At most {s?.sizing.max_trades_per_day ?? '—'} entries a day.
+              Size: {s ? `${inr(s.sizing.core)} per core trade, ${inr(s.sizing.reduced)} reduced, ${inr(s.sizing.ramp)} for the first ${s.sizing.ramp_trades} trades` : '—'}.{' '}
+              {s?.sizing.uncapped ? 'Paper mode: every qualifying signal is entered, with no daily limit (max 4 open per sector).' : `At most ${s?.sizing.max_trades_per_day ?? '—'} entries a day.`}
             </li>
             <li>All returns and P&L in the app are <b>net of brokerage, STT, stamp duty and exchange charges</b>.</li>
           </ul>
