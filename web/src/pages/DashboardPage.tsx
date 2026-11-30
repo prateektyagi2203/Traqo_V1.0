@@ -2,6 +2,7 @@ import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YA
 
 import { Dot, LIGHT_ORDER, lightTone, lightWord } from '@/components/shell/StatusBar'
 import { RunMissedBar } from '@/components/shell/RunMissed'
+import { SlotClockBanner } from '@/components/shell/SlotClockBanner'
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table'
 import { Meter, Pnl, Stat, toneOf } from '@/components/ui/kit'
 import { Empty, Page, StatusTag } from '@/components/ui/page'
@@ -61,6 +62,7 @@ export function DashboardPage() {
 
   return (
     <Page title="Dashboard">
+      {t?.trading_day ? <SlotClockBanner clock={t.slot_clock} reload={today.reload} /> : null}
       {t?.trading_day ? <RunMissedBar info={t.catch_up} reload={today.reload} /> : null}
       <div className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
         <Stat label="Net P&L (prod)" value={<Pnl value={s?.net_pnl_rs ?? 0} />} tone={toneOf(s?.net_pnl_rs)} sub={`${s?.trades ?? 0} closed · excl. manual exits`} />

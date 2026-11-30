@@ -149,6 +149,23 @@ export interface SlotRow {
   detail: string | null
 }
 
+export interface SlotClock {
+  mode: 'running' | 'problem' | 'countdown' | 'completed' | 'idle' | 'off'
+  slot: string | null
+  kind: 'monitor' | 'scan' | null
+  server_epoch: number
+  next: { slot: string; kind: 'monitor' | 'scan'; date: string; today: boolean; epoch: number } | null
+  target_epoch: number | null
+  seconds_left: number | null
+  elapsed_seconds: number | null
+  run_seconds: number | null
+  state: 'done' | 'failed' | 'data_unavailable' | 'missed' | null
+  qualifying: number | null
+  entered: number | null
+  starting: boolean
+  window_minutes: number
+}
+
 export interface TodayView {
   date: string
   trading_day: boolean
@@ -163,6 +180,7 @@ export interface TodayView {
   open_positions: number
   cutoff: string
   catch_up: CatchUp | null
+  slot_clock: SlotClock | null
 }
 
 export type SignalStatus = 'taken' | 'waiting' | 'rejected' | 'blocked' | 'duplicate' | 'overflow_shadow' | 'order_failed'

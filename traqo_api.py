@@ -330,6 +330,130 @@ def catch_up_status(conn, now: datetime) -> dict:
     return out
 
 
+# ---- dashboard slot clock: running / countdown / completed / problem ----
+CLOCK_WINDOW_SEC = 30 * 60
+SLOT_MARKER_FILE = os.path.join(BASE_DIR, "paper_trades", "slot_running.json")
+MARKER_MAX_AGE_SEC = 2 * 3600
+
+
+def read_slot_marker(now_epoch: float) -> Optional[dict]:
+    """The engine's 'I am running slot X' marker. Only meaningful while the engine lock is held (caller checks)."""
+    try:
+        with open(SLOT_MARKER_FILE, encoding="utf-8") as f:
+            m = json.load(f)
+        if isinstance(m, dict) and 0 <= now_epoch - float(m.get("epoch", 0)) <= MARKER_MAX_AGE_SEC:
+            return m
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def _slot_kind(slot: str) -> str:
+    return "monitor" if slot == PROD_MONITOR_TIME else "scan"
+
+
+def _slot_dt(day: date, slot: str) -> datetime:
+    h, m = (int(x) for x in slot.split(":"))
+    return datetime(day.year, day.month, day.day, h, m, tzinfo=IST)
+
+
+def _next_slot_after(now: datetime) -> Optional[dict]:
+    """First scheduled slot strictly after `now`, rolling to the next trading day."""
+    for offset in range(0, 11):
+        day = now.date() + timedelta(days=offset)
+        if not is_trading_day(day):
+            continue
+        for s in SCHEDULE_SLOTS:
+            dt = _slot_dt(day, s)
+            if dt > now:
+                return {"slot": s, "kind": _slot_kind(s), "date": day.isoformat(), "today": offset == 0,
+                        "epoch": dt.timestamp()}
+    return None
+
+
+def _parse_local(ts) -> Optional[datetime]:
+    try:
+        return datetime.fromisoformat(str(ts))
+    except (TypeError, ValueError):
+        return None
+
+
+def slot_clock(conn, now: datetime, busy: bool = False, marker: Optional[dict] = None,
+               local_now: Optional[datetime] = None) -> dict:
+    """What the dashboard banner should show. Priority: running > problem > countdown > completed > idle.
+
+    slot_runs timestamps are naive server-local time (same host as this API), hence `local_now`."""
+    local_now = local_now or datetime.now()
+    today = now.date()
+    nxt = _next_slot_after(now)
+    out = {"mode": "idle", "slot": None, "kind": None, "server_epoch": now.timestamp(), "next": nxt,
+           "target_epoch": None, "seconds_left": None, "elapsed_seconds": None, "run_seconds": None,
+           "state": None, "qualifying": None, "entered": None, "starting": False,
+           "window_minutes": CLOCK_WINDOW_SEC // 60}
+    if not is_trading_day(today):
+        out["mode"] = "off"
+        return out
+    hm = now.strftime("%H:%M")
+    started = [s for s in SCHEDULE_SLOTS if s <= hm]
+    runs = slot_runs_for(conn, today.isoformat())
+    states = {s: slot_state(runs.get(s, []), s, today, now) for s in started}
+
+    # 1. running (engine holds the lock) or about to start (slot time reached, cron has not recorded anything yet)
+    if busy:
+        slot = (marker or {}).get("slot") or (started[-1] if started else None)
+        started_epoch = (marker or {}).get("epoch")
+        out.update(mode="running", slot=slot, kind=_slot_kind(slot) if slot else None,
+                   elapsed_seconds=max(0, int(now.timestamp() - float(started_epoch))) if started_epoch else None)
+        return out
+    if started and states[started[-1]] == "due":
+        slot = started[-1]
+        out.update(mode="running", slot=slot, kind=_slot_kind(slot), starting=True,
+                   elapsed_seconds=max(0, int((now - _slot_dt(today, slot)).total_seconds())))
+        return out
+
+    # 2. problem: failed / data unavailable (30 min after it ended) or missed (30 min after the grace period)
+    for s in reversed(started):
+        st = states[s]
+        if st in ("failed", "data_unavailable"):
+            fin = _parse_local(runs[s][-1].get("finished_at"))
+            age = (local_now - fin).total_seconds() if fin else None
+            if age is not None and 0 <= age <= CLOCK_WINDOW_SEC:
+                out.update(mode="problem", slot=s, kind=_slot_kind(s), state=st, elapsed_seconds=int(age))
+                return out
+        elif st == "missed":
+            age = (now - _slot_dt(today, s)).total_seconds() - SLOT_GRACE_MIN * 60
+            if 0 <= age <= CLOCK_WINDOW_SEC:
+                out.update(mode="problem", slot=s, kind=_slot_kind(s), state=st, elapsed_seconds=int(age))
+                return out
+
+    # 3. countdown inside the last 30 minutes before the next slot
+    if nxt and nxt["today"] and nxt["epoch"] - now.timestamp() <= CLOCK_WINDOW_SEC:
+        out.update(mode="countdown", slot=nxt["slot"], kind=nxt["kind"], target_epoch=nxt["epoch"],
+                   seconds_left=max(0, int(nxt["epoch"] - now.timestamp())))
+        return out
+
+    # 4. completed (30 minutes after a successful run)
+    for s in reversed(started):
+        if states[s] != "done":
+            continue
+        ok = [r for r in runs[s] if r["status"] == "ok"][-1]
+        fin, beg = _parse_local(ok.get("finished_at")), _parse_local(ok.get("started_at"))
+        if not fin or not 0 <= (local_now - fin).total_seconds() <= CLOCK_WINDOW_SEC:
+            continue
+        out.update(mode="completed", slot=s, kind=_slot_kind(s), state="done",
+                   elapsed_seconds=int((local_now - fin).total_seconds()),
+                   run_seconds=max(0, int((fin - beg).total_seconds())) if beg else None)
+        if out["kind"] == "scan" and table_exists(conn, "signal_log"):
+            found = conn.execute("SELECT COUNT(*), COALESCE(SUM(status='rejected'),0) FROM signal_log "
+                                 "WHERE scan_date=? AND scan_time=?", (today.isoformat(), s)).fetchone()
+            out["qualifying"] = (found[0] or 0) - (found[1] or 0)
+            out["entered"] = conn.execute(
+                "SELECT COUNT(*) FROM trades WHERE entry_date=? AND entry_scan_time=? AND exec_mode IS NOT NULL",
+                (today.isoformat(), s)).fetchone()[0]
+        return out
+    return out
+
+
 # ---- LTP cache (FYERS calls are rate-limited; share one snapshot across requests) ----
 _ltp_cache: Dict[str, Tuple[float, float]] = {}
 _ltp_lock = threading.Lock()
@@ -441,7 +565,12 @@ def api_today(req) -> dict:
                   "AND status NOT IN ('OPEN','CANCELLED') ORDER BY id", (d,))]
         open_n = conn.execute("SELECT COUNT(*) FROM trades WHERE status='OPEN' "
                               "AND exec_mode IS NOT NULL").fetchone()[0]
-        catch_up = catch_up_status(conn, now) if day == now.date() else None
+        is_today = day == now.date()
+        catch_up = catch_up_status(conn, now) if is_today else None
+        clock = None
+        if is_today:
+            busy = _engine_busy()
+            clock = slot_clock(conn, now, busy, read_slot_marker(now.timestamp()) if busy else None)
     slots = []
     for s in SCHEDULE_SLOTS:
         rs = runs.get(s, [])
@@ -465,7 +594,7 @@ def api_today(req) -> dict:
     return {"date": d, "trading_day": is_trading_day(day), "phase": market_phase(now),
             "slots": slots, "used": len(entries), "cap": PROD_MAX_TRADES_PER_DAY, "uncapped": prod.uncapped_entries(),
             "entries": entries, "exits": exits, "realised_pnl_rs": round(realised, 0),
-            "open_positions": open_n, "cutoff": ENTRY_CUTOFF_IST, "catch_up": catch_up}
+            "open_positions": open_n, "cutoff": ENTRY_CUTOFF_IST, "catch_up": catch_up, "slot_clock": clock}
 
 
 def api_signals(req) -> dict:

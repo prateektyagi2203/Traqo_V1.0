@@ -168,6 +168,7 @@ except ImportError:
 DB_PATH = "paper_trades/paper_trades.db"
 LOG_DIR = "paper_trades/logs"
 PENDING_SIGNALS_FILE = "paper_trades/pending_signals.json"
+SLOT_MARKER_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "paper_trades", "slot_running.json")
 OVERNIGHT_SCORE_FILE = "overnight_bearish_score.json"
 os.makedirs("paper_trades", exist_ok=True)
 os.makedirs(LOG_DIR, exist_ok=True)
@@ -3192,6 +3193,32 @@ class PaperTrader:
         """Run one scheduled slot and record its outcome in slot_runs (bot-health light)."""
         slot = slot or current_slot()
         started = datetime.now().isoformat(timespec="seconds")
+        self._mark_slot_running(slot)
+        try:
+            return self._run_slot_recorded(slot, started)
+        finally:
+            self._clear_slot_running()
+
+    def _mark_slot_running(self, slot: str) -> None:
+        """Tell the dashboard which slot is executing (the API ignores this unless the engine lock is held)."""
+        try:
+            os.makedirs(os.path.dirname(SLOT_MARKER_FILE), exist_ok=True)
+            tmp = SLOT_MARKER_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"slot": slot, "epoch": _time.time(), "pid": os.getpid()}, f)
+            os.replace(tmp, SLOT_MARKER_FILE)
+        except Exception as e:
+            log.warning(f"[SLOT] could not write running marker: {e}")
+
+    def _clear_slot_running(self) -> None:
+        try:
+            os.remove(SLOT_MARKER_FILE)
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            log.warning(f"[SLOT] could not clear running marker: {e}")
+
+    def _run_slot_recorded(self, slot: str, started: str) -> dict:
         try:
             res = self._run_slot(slot)
         except Exception as e:
