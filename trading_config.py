@@ -412,14 +412,25 @@ PROD_SCAN_SLOTS = {"12:45": 2, "13:45": 4, "14:45": 6, "15:10": 6}
 PROD_CORE_ONLY_BEFORE = "13:45"             # earlier slots enter core-pattern signals only
 PROD_FINAL_SLOT = "15:10"                   # expiries, pattern re-validation, overflow → shadow
 SLOT_GRACE_MIN = 15                         # a slot with no successful run this long after its time = missed
+# Exit watch: a lightweight 60s price poller for OPEN real trades. SL / target / gap-down exits fill at
+# the price observed in that poll. While it is healthy the slots skip today's candle/LTP SL-target checks.
+EXIT_WATCH_ENABLED = True
+EXIT_WATCH_INTERVAL_SEC = 60
+EXIT_WATCH_OFFSET_SEC = 3                   # poll this many seconds after each minute boundary
+EXIT_WATCH_START_IST = "09:15"
+EXIT_WATCH_END_IST = "15:30"
+EXIT_WATCH_GAP_WINDOW_END_IST = "09:20"     # gap-down rule applies only to polls before this time
+EXIT_WATCH_MAX_DEVIATION_PCT = 20.0         # ignore a quote this far from the previous close (bad tick)
+EXIT_WATCH_STALE_SEC = 150                  # heartbeat older than this = watcher not healthy
+EXIT_WATCH_HEARTBEAT_FILE = "paper_trades/exitwatch.heartbeat"
 # NSE trading holidays (update every January from the NSE circular)
 NSE_HOLIDAYS = {
-    _date(2026, 1, 26), _date(2026, 3, 10), _date(2026, 3, 30),
-    _date(2026, 4, 2), _date(2026, 4, 3), _date(2026, 4, 14),
-    _date(2026, 5, 1), _date(2026, 5, 25), _date(2026, 6, 5),
-    _date(2026, 7, 6), _date(2026, 8, 15), _date(2026, 8, 16),
-    _date(2026, 10, 2), _date(2026, 10, 20), _date(2026, 11, 9),
-    _date(2026, 11, 10), _date(2026, 11, 30), _date(2026, 12, 25),
+    _date(2026, 1, 15), _date(2026, 1, 26), _date(2026, 3, 3),
+    _date(2026, 3, 26), _date(2026, 3, 31), _date(2026, 4, 3),
+    _date(2026, 4, 14), _date(2026, 5, 1), _date(2026, 5, 28),
+    _date(2026, 6, 26), _date(2026, 9, 14), _date(2026, 10, 2),
+    _date(2026, 10, 20), _date(2026, 11, 10), _date(2026, 11, 24),
+    _date(2026, 12, 25),
 }
 
 

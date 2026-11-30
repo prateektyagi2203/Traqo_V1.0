@@ -40,8 +40,10 @@ import fyers_auth
 fyers_auth.load_dotenv()
 
 import broker_bridge  # noqa: E402
+import exit_watch  # noqa: E402
 import market_data as md  # noqa: E402
 import production_profile as prod  # noqa: E402
+import trade_closer  # noqa: E402
 import traqo_export  # noqa: E402
 import traqo_notify  # noqa: E402
 from trading_config import (  # noqa: E402
@@ -267,6 +269,67 @@ def slot_state(runs: List[dict], slot: str, day: date, now: datetime) -> str:
     return "due" if hm >= slot else "pending"
 
 
+# ---- catch-up of a missed slot ----
+# The API (400 MB cap) never runs the engine itself. It drops this request file; the systemd path unit
+# traqo-manual.path starts traqo-manual.service, which runs `paper_trader.py slot <HH:MM>` under the same flock.
+MANUAL_REQUEST_FILE = os.path.join(BASE_DIR, "paper_trades", "manual_slot.request")
+CATCH_UP_STATES = ("missed", "failed", "data_unavailable")
+
+
+def _engine_busy() -> bool:
+    """True while a manual request is queued or any engine run holds the cron flock."""
+    if os.path.exists(MANUAL_REQUEST_FILE):
+        return True
+    try:
+        import fcntl
+        with open(LOCK_FILE, "a") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return True
+            fcntl.flock(f, fcntl.LOCK_UN)
+    except (ImportError, OSError):
+        pass
+    return False
+
+
+def catch_up_status(conn, now: datetime) -> dict:
+    """Whether the 'run missed slot' button is active, and which slot it would run.
+
+    Active only when the latest slot whose time has passed is missed/failed/data_unavailable. Budgets are
+    cumulative and later slots re-run the monitor, so running that latest slot also covers earlier misses."""
+    out = {"eligible": False, "slot": None, "kind": None, "running": False, "reason": None}
+    today = now.date()
+    if not is_trading_day(today):
+        out["reason"] = "Not a trading day"
+        return out
+    hm = now.strftime("%H:%M")
+    runs = slot_runs_for(conn, today.isoformat())
+    started = [s for s in SCHEDULE_SLOTS if s <= hm]
+    if not started:
+        out["reason"] = "No slot is due yet"
+        return out
+    slot = started[-1]
+    state = slot_state(runs.get(slot, []), slot, today, now)
+    if state not in CATCH_UP_STATES:
+        out["reason"] = {"done": "Automatic runs are on schedule",
+                         "due": f"Automatic {slot} run is due and starting"}.get(state, f"Slot {slot} is {state}")
+        return out
+    kind = "monitor" if slot == PROD_MONITOR_TIME else "scan"
+    out.update(slot=slot, kind=kind)
+    if _engine_busy():
+        out.update(running=True, reason="A run is in progress")
+    elif kind == "scan" and hm >= ENTRY_CUTOFF_IST:
+        out["reason"] = f"Past entry cut-off {ENTRY_CUTOFF_IST} — no new entries allowed"
+    elif not md.ready()[0]:
+        out["reason"] = f"FYERS data unavailable — log in first ({md.ready()[1]})"
+    elif kind == "scan" and prod.kill_switch_status(conn)["tripped"]:
+        out["reason"] = "Kill-switch tripped — entries are blocked"
+    else:
+        out["eligible"] = True
+    return out
+
+
 # ---- LTP cache (FYERS calls are rate-limited; share one snapshot across requests) ----
 _ltp_cache: Dict[str, Tuple[float, float]] = {}
 _ltp_lock = threading.Lock()
@@ -334,6 +397,17 @@ def api_status(_req) -> dict:
                                 "ORDER BY id DESC LIMIT 1").fetchone() if table_exists(conn, "slot_runs") else None
         bot["last_run"] = dict(last_run) if last_run else None
         lights["bot"] = {**bot, "label": "Bot runs"}
+        catch_up = catch_up_status(conn, now)
+
+        ew = exit_watch.health(now)
+        n_open = conn.execute("SELECT COUNT(*) FROM trades WHERE status='OPEN'").fetchone()[0] \
+            if table_exists(conn, "trades") else 0
+        if ew["state"] in ("stale", "error") and n_open == 0:
+            lights["exit_watch"] = {"state": "off", "label": "Exit watch", "detail": "no open positions"}
+        else:
+            lights["exit_watch"] = {"state": "error" if ew["state"] in ("stale", "error") else ew["state"],
+                                    "label": "Exit watch", "detail": ew["detail"],
+                                    "last_check": ew["last_check"], "last_exit": ew["last_exit"]}
 
         kss = prod.kill_switch_status(conn)
         lights["kill_switch"] = {"state": "error" if kss["tripped"] else "ok", "label": "Kill-switch",
@@ -345,7 +419,7 @@ def api_status(_req) -> dict:
     nxt = next((s for s in SCHEDULE_SLOTS if s > hm), None) if is_trading_day(today) else None
     return {"server_time": now.isoformat(timespec="seconds"), "phase": market_phase(now),
             "mode": EXECUTION_MODE, "version": VERSION, "trading_day": is_trading_day(today),
-            "next_slot": nxt, "lights": lights,
+            "next_slot": nxt, "lights": lights, "catch_up": catch_up,
             "all_ok": all(l["state"] in ("ok", "off") for l in lights.values())}
 
 
@@ -367,6 +441,7 @@ def api_today(req) -> dict:
                   "AND status NOT IN ('OPEN','CANCELLED') ORDER BY id", (d,))]
         open_n = conn.execute("SELECT COUNT(*) FROM trades WHERE status='OPEN' "
                               "AND exec_mode IS NOT NULL").fetchone()[0]
+        catch_up = catch_up_status(conn, now) if day == now.date() else None
     slots = []
     for s in SCHEDULE_SLOTS:
         rs = runs.get(s, [])
@@ -389,7 +464,7 @@ def api_today(req) -> dict:
     return {"date": d, "trading_day": is_trading_day(day), "phase": market_phase(now),
             "slots": slots, "used": len(entries), "cap": PROD_MAX_TRADES_PER_DAY,
             "entries": entries, "exits": exits, "realised_pnl_rs": round(realised, 0),
-            "open_positions": open_n, "cutoff": ENTRY_CUTOFF_IST}
+            "open_positions": open_n, "cutoff": ENTRY_CUTOFF_IST, "catch_up": catch_up}
 
 
 def api_signals(req) -> dict:
@@ -712,9 +787,16 @@ def api_manual_exit(req, trade_id: str) -> dict:
             px = cached_ltp([t["ticker"]]).get(t["ticker"])
             if not px:
                 raise ApiError(503, "No live FYERS price — cannot price the exit (login to FYERS?)")
-            if t.get("exec_mode") == "LIVE" and not t.get("broker_exit_order_id"):
+            trade_closer.ensure_exit_columns(conn)
+            existing = t.get("broker_exit_order_id") or ""
+            if t.get("exec_mode") == "LIVE" and (not existing or existing.startswith(trade_closer.CLAIM_PREFIX)):
+                # Same atomic claim the exit watcher uses, so only one of us places the SELL.
+                if not trade_closer.claim_live_exit(conn, t["id"]):
+                    raise ApiError(409, "This position is already being exited — refresh")
                 order = broker_bridge.place_exit_order(t, "manual_exit")
                 if not order.get("ok"):
+                    conn.execute("UPDATE trades SET broker_exit_order_id=NULL WHERE id=?", (t["id"],))
+                    conn.commit()
                     raise ApiError(502, f"Kite exit order failed: {order.get('error')} — sell manually in Kite")
                 conn.execute("UPDATE trades SET broker_exit_order_id=? WHERE id=?", (order.get("order_id"), t["id"]))
                 px = order.get("avg_price") or px
@@ -724,15 +806,37 @@ def api_manual_exit(req, trade_id: str) -> dict:
             gross = (px - t["entry_price"]) / t["entry_price"] * 100 * (1 if bull else -1)
             ret = round(gross - get_trade_cost_pct(t["entry_date"], d, pv), 2)
             status = "WON" if ret > 0 else "LOST"
-            conn.execute("UPDATE trades SET status=?, exit_price=?, exit_date=?, exit_reason='manual_exit', "
-                         "actual_return_pct=?, updated_at=datetime('now') WHERE id=? AND status='OPEN'",
-                         (status, px, d, ret, t["id"]))
+            cur = conn.execute("UPDATE trades SET status=?, exit_price=?, exit_date=?, exit_time=?, "
+                               "exit_reason='manual_exit', actual_return_pct=?, updated_at=datetime('now') "
+                               "WHERE id=? AND status='OPEN'",
+                               (status, px, d, now_ist().strftime("%H:%M:%S"), ret, t["id"]))
             conn.commit()
+            if cur.rowcount != 1:
+                raise ApiError(409, "Trade was closed by the exit watcher a moment ago — refresh")
         finally:
             conn.close()
     traqo_notify.notify("trade_exited", f"✋ Manual exit {t['ticker']} {ret:+.2f}%",
                         f"@ {px:.2f} · ₹{ret / 100 * pv:+,.0f}", "/trades")
     return {"ok": True, "trade_id": t["id"], "exit_price": px, "return_pct": ret, "status": status}
+
+
+def api_run_missed(req) -> tuple:
+    body = req.json()
+    _require_reauth(req, body, "run a missed slot")
+    with ro_conn() as conn:
+        info = catch_up_status(conn, now_ist())
+    if not info["eligible"]:
+        raise ApiError(409, info["reason"] or "Nothing to catch up")
+    if body.get("slot") and body["slot"] != info["slot"]:
+        raise ApiError(409, f"State changed: the slot to run is now {info['slot']} — refresh and retry")
+    try:
+        fd = os.open(MANUAL_REQUEST_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+    except FileExistsError:
+        raise ApiError(409, "A manual run is already queued")
+    with os.fdopen(fd, "w") as f:
+        f.write(info["slot"])
+    log.warning(f"manual catch-up requested for slot {info['slot']} by device {req.device_id}")
+    return 202, {"ok": True, "slot": info["slot"], "kind": info["kind"]}, {}
 
 
 def api_kill_switch(req) -> dict:
@@ -968,6 +1072,7 @@ ROUTES: List[Tuple[str, "re.Pattern", Callable, bool]] = [(m, re.compile(f"^{p}$
     ("PUT", "/api/notifications/prefs", api_put_prefs, True),
     ("GET", "/api/settings", api_settings, True),
     ("POST", "/api/kill-switch", api_kill_switch, True),
+    ("POST", "/api/run-missed", api_run_missed, True),
     ("GET", "/api/export.xlsx", api_export, True),
     ("GET", "/api/push/config", api_push_config, True),
     ("POST", "/api/push/subscribe", api_push_subscribe, True),

@@ -109,6 +109,8 @@ from trading_config import (
 )
 import production_profile as prod
 import traqo_notify
+import trade_closer
+import exit_watch
 from production_profile import gap_exit_price
 
 # FIX #1: Import meta-classifier for secondary filtering
@@ -757,6 +759,7 @@ class PaperTradeDB:
             except Exception:
                 pass
         self.conn.commit()
+        trade_closer.ensure_exit_columns(self.conn)
 
     # ---- INSERT / UPDATE ----
 
@@ -796,35 +799,11 @@ class PaperTradeDB:
             return None
 
     def close_trade(self, trade_id: int, exit_price: float, exit_date: str,
-                    exit_reason: str, actual_return_pct: float, status: str):
-        row = self.conn.execute(
-            "SELECT * FROM trades WHERE id=?", (trade_id,)).fetchone()
-        if row is not None and row["exec_mode"] == "LIVE" and not row["broker_exit_order_id"]:
-            from broker_bridge import place_exit_order
-            order = place_exit_order(dict(row), exit_reason)
-            if order.get("ok"):
-                self.conn.execute("UPDATE trades SET broker_exit_order_id=? WHERE id=?",
-                                  (order.get("order_id"), trade_id))
-            else:
-                log.critical(f"[LIVE] EXIT ORDER FAILED for trade {trade_id} "
-                             f"{row['ticker']}: {order.get('error')} — SELL MANUALLY IN KITE")
-                traqo_notify.notify("run_failure", f"❗ SELL {row['ticker']} MANUALLY in Kite",
-                                    f"Exit order failed: {str(order.get('error'))[:250]}", "/positions")
-        self.conn.execute("""
-            UPDATE trades SET status=?, exit_price=?, exit_date=?,
-                exit_reason=?, actual_return_pct=?, updated_at=datetime('now')
-            WHERE id=?
-        """, (status, exit_price, exit_date, exit_reason, actual_return_pct, trade_id))
-        self.conn.commit()
-        if row is not None:
-            reason = (exit_reason or "").lower()
-            kind = "sl_exit" if ("sl" in reason.split("_") or "gap" in reason) else "trade_exited"
-            pnl = (actual_return_pct or 0) / 100 * (row["position_value"] or 0)
-            traqo_notify.notify(
-                kind, f"{'✅' if (actual_return_pct or 0) > 0 else '🔻'} Exit {row['ticker']} "
-                      f"{actual_return_pct:+.2f}%",
-                f"{exit_reason} @ {exit_price:.2f}" + (f" · ₹{pnl:+,.0f}" if pnl else ""),
-                "/trades")
+                    exit_reason: str, actual_return_pct: float, status: str,
+                    exit_time: Optional[str] = None) -> bool:
+        """Close an OPEN trade once (race-safe vs the exit watcher). False if already closed."""
+        return trade_closer.close_trade(self.conn, trade_id, exit_price, exit_date, exit_reason,
+                                        actual_return_pct, status, exit_time)
 
     def record_slot_run(self, run_date: str, slot: str, started_at: str, status: str,
                         detail: str = "") -> None:
@@ -2773,6 +2752,9 @@ class PaperTrader:
                 if df.empty:
                     continue
                 df.index = pd.to_datetime(df.index).date
+                # Today's candle belongs to the 60s exit watcher while it is pricing this ticker;
+                # completed prior days are still checked here as the backstop.
+                watched = check_date == date.today() and exit_watch.covers(ticker)
 
                 for trade in trades:
                     checked += 1
@@ -2781,6 +2763,8 @@ class PaperTrader:
 
                     # Check candles from day after entry to min(check_date, expiry)
                     mask = (df.index > entry_dt) & (df.index <= min(check_date, expiry_dt))
+                    if watched:
+                        mask = mask & (df.index < check_date)
                     relevant = df.loc[mask]
 
                     trade_closed = False
@@ -3130,12 +3114,7 @@ class PaperTrader:
     @staticmethod
     def _ltp_exit(trade: dict, ltp: float) -> Optional[Tuple[str, str]]:
         """(exit_reason, status) if the live price breaches SL or target, else None."""
-        bull = (trade.get("direction") or "").upper() == "BULLISH"
-        if (ltp <= trade["sl_price"]) if bull else (ltp >= trade["sl_price"]):
-            return "sl_hit_intraday", "LOST"
-        if (ltp >= trade["target_price"]) if bull else (ltp <= trade["target_price"]):
-            return "target_hit_intraday", "WON"
-        return None
+        return trade_closer.ltp_breach(trade, ltp)
 
     def _check_same_day_exits(self, today: date) -> dict:
         """Check today's entries (real + shadow) against the live FYERS price.
@@ -3152,13 +3131,16 @@ class PaperTrader:
         ltp = md.get_ltp({t["ticker"] for t in trades + shadows})
         closed = shadow_closed = 0
         for t in trades:
+            if exit_watch.covers(t["ticker"]):
+                continue  # the 60s exit watcher prices this trade and owns its SL/target exit
             px = ltp.get(t["ticker"])
             hit = self._ltp_exit(t, px) if px else None
             if hit:
                 ret = self._calc_return(t, px, d)
-                self.db.close_trade(t["id"], px, d, hit[0], ret, hit[1])
-                closed += 1
-                log.info(f"  SAME-DAY EXIT: {t['ticker']} {hit[0]} @ {px:.2f} ({ret:+.2f}%)")
+                if self.db.close_trade(t["id"], px, d, hit[0], ret, hit[1],
+                                       exit_time=datetime.now(trade_closer.IST).strftime("%H:%M:%S")):
+                    closed += 1
+                    log.info(f"  SAME-DAY EXIT: {t['ticker']} {hit[0]} @ {px:.2f} ({ret:+.2f}%)")
         for t in shadows:
             px = ltp.get(t["ticker"])
             hit = self._ltp_exit(t, px) if px else None
@@ -3222,6 +3204,8 @@ class PaperTrader:
             traqo_notify.notify_once("login_needed", "login_needed", "🔑 FYERS login needed",
                                      f"{slot} run skipped: {res.get('error', '')}"[:300], "/settings")
             return res
+        if os.environ.get("TRAQO_MANUAL") == "1":
+            res["manual"] = True
         self._record_slot_safe(slot, started, "ok", json.dumps(res, default=str)[:2000])
         if slot == PROD_FINAL_SLOT:
             self._notify_daily_summary(date.today())
@@ -3255,6 +3239,18 @@ class PaperTrader:
         except Exception as e:
             log.warning(f"[NOTIFY] daily summary failed: {e}")
 
+    def _warn_if_exit_watch_down(self, slot: str) -> None:
+        """Slots fall back to their own SL/target checks when the 60s watcher is down; say so loudly."""
+        try:
+            h = exit_watch.health()
+            if h["state"] not in ("stale", "error") or not self.db.get_open_trades():
+                return
+            log.warning(f"[SLOT {slot}] exit watch not healthy ({h['detail']}) — slot checks are the only exit monitor")
+            traqo_notify.notify_once("exitwatch_down", "run_failure", "⚠️ Exit watch is not running",
+                                     f"{h['detail']}. Open positions are only checked at slot times.", "/dashboard")
+        except Exception as e:
+            log.warning(f"[SLOT {slot}] exit-watch health check failed: {e}")
+
     def _run_slot(self, slot: str = None) -> dict:
         """Run one scheduled slot (IST). Slot auto-detected from the clock when omitted.
 
@@ -3275,6 +3271,7 @@ class PaperTrader:
             return {"slot": slot, "data_unavailable": True, "error": blocked}
         log.info(f"===== SLOT {slot} ({today}) =====")
         self._slot = slot
+        self._warn_if_exit_watch_down(slot)
         try:
             if slot == PROD_MONITOR_TIME:
                 warm = md.warm_daily(["^NSEI", *SCAN_TICKERS])

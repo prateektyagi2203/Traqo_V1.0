@@ -1,0 +1,23 @@
+[Unit]
+Description=Traqo manual slot catch-up (requested from the PWA)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/traqo
+Environment=TZ=Asia/Kolkata PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8 TRAQO_LOCK_FILE=/tmp/traqo.lock TRAQO_MANUAL=1
+EnvironmentFile=-/opt/traqo/.env
+# Same flock as the timer slots, so a manual run never overlaps an automatic one.
+ExecStart=/bin/bash /opt/traqo/deploy/lightsail/manual-slot.sh
+StandardOutput=append:/opt/traqo/paper_trades/scheduler.log
+StandardError=append:/opt/traqo/paper_trades/scheduler.log
+TimeoutStartSec=30min
+Nice=19
+CPUWeight=20
+IOSchedulingClass=idle
+MemoryHigh=1300M
+MemoryMax=1700M
+MemorySwapMax=1G
+OOMScoreAdjust=1000

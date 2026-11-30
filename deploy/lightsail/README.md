@@ -10,7 +10,9 @@ Traqo shares the Arbitrage bot's Lightsail instance: Ubuntu 24.04, 2 vCPU, 2 GB 
 | Excel export 17:45 IST | `traqo-export.timer` → `/opt/traqo/exports/traqo_export_latest.xlsx` (also downloadable from the PWA) |
 | DB backup 18:00 IST | `traqo-backup.timer` → `/opt/traqo/backups/paper_trades_YYYY-MM-DD.db.gz`, kept for 30 days |
 | Weekly report Fri 18:30 IST | `traqo-weekly.timer` → `traqo_weekly.py` (7-day P&L, win rate, PF, open count, skipped slots) as a `weekly_report` notification |
-| Logs | `/opt/traqo/paper_trades/scheduler.log`, `journalctl -u traqo-api` |
+| Missed-slot catch-up (PWA button) | `POST /api/run-missed` writes `paper_trades/manual_slot.request` → `traqo-manual.path` → `traqo-manual.service` runs `paper_trader.py slot <HH:MM>` under the same flock. Active only when the latest due slot is missed/failed/data_unavailable, before the 15:25 entry cut-off, FYERS is logged in and the kill-switch is clear. LIVE mode asks for the app password. |
+| Exit watch (SL / target, every 60 s) | `traqo-exitwatch.service` (always on, ~75 MB): `exit_watch.py` polls one batched FYERS quote for OPEN real trades 09:15–15:30 IST (at :03 of each minute) and closes a trade at the observed price when SL/target is breached (gap-down rule before 09:20). Writes `paper_trades/exitwatch.heartbeat`; while it is fresh the slots skip today's SL/target checks for the tickers it priced, otherwise they fall back to their own checks and send a "Exit watch is not running" alert. No flock; `trade_closer.close_trade` guarantees a trade (and its Kite SELL) is closed once. |
+| Logs | `/opt/traqo/paper_trades/scheduler.log`, `journalctl -u traqo-api -u traqo-exitwatch` |
 
 ## Install / update
 
@@ -20,7 +22,7 @@ From the PC, copy the working tree to `/opt/traqo`, including `models/`, `paper_
 cd /opt/traqo && ./deploy/lightsail/install.sh   # idempotent: venv, slim deps, units, timers
 ```
 
-To update code only, copy the changed files, then run `sudo systemctl restart traqo-api`. The slots pick up new code on their next run.
+To update code only, copy the changed files, then run `sudo systemctl restart traqo-api traqo-exitwatch`. The slots pick up new code on their next run.
 
 **The server DB is the source of truth.** Do not run `paper_trader.py` on the PC against a copied DB; the Windows scheduled tasks are disabled.
 

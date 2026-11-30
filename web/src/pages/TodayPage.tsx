@@ -1,9 +1,10 @@
+import { RunMissedBar, RunMissedButton } from '@/components/shell/RunMissed'
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table'
 import { Meter, Pnl, Stat, toneOf } from '@/components/ui/kit'
 import { Empty, ErrorLine, Page, StatusTag } from '@/components/ui/page'
 import { Panel } from '@/components/ui/panel'
 import { Tag } from '@/components/ui/tag'
-import type { SlotRow, SlotState, TodayView, Trade } from '@/lib/api'
+import type { CatchUp, SlotRow, SlotState, TodayView, Trade } from '@/lib/api'
 import { humanize, istHm, num, pct, symbol } from '@/lib/format'
 import { usePoll } from '@/lib/poll'
 import { cn } from '@/lib/utils'
@@ -26,8 +27,9 @@ const STATE_HELP: Partial<Record<SlotState, string>> = {
   due: 'Scheduled time has passed; the run should start within a minute.',
 }
 
-function SlotCard({ s }: { s: SlotRow }) {
+function SlotCard({ s, catchUp, reload }: { s: SlotRow; catchUp: CatchUp | null | undefined; reload: () => void }) {
   const counts = Object.entries(s.signals)
+  const showRun = !!catchUp && catchUp.slot === s.slot && ['missed', 'failed', 'data_unavailable'].includes(s.state)
   return (
     <div className={cn('border border-border bg-panel p-3', s.state === 'due' && 'border-warn')}>
       <div className="mb-1 flex items-center justify-between gap-2">
@@ -57,6 +59,11 @@ function SlotCard({ s }: { s: SlotRow }) {
           ))}
         </div>
       ) : null}
+      {showRun ? (
+        <div className="mt-2">
+          <RunMissedButton info={catchUp} reload={reload} size="sm" />
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -81,11 +88,12 @@ const tradeCols = (exits: boolean): DataTableColumn<Trade>[] => [
 ]
 
 export function TodayPage() {
-  const { data, error } = usePoll<TodayView>('/api/today', 30_000)
+  const { data, error, reload } = usePoll<TodayView>('/api/today', 30_000)
   const t = data
   return (
     <Page title={`Today${t ? ` · ${t.date}` : ''}`}>
       <ErrorLine error={error} />
+      {t?.trading_day ? <RunMissedBar info={t.catch_up} reload={reload} /> : null}
       <div className="grid shrink-0 grid-cols-2 gap-2 md:grid-cols-4">
         <Stat label="Entries used" value={`${t?.used ?? 0} / ${t?.cap ?? 0}`} sub={<Meter value={t?.used ?? 0} max={t?.cap ?? 1} tone="info" />} />
         <Stat label="Realised today" value={<Pnl value={t?.realised_pnl_rs ?? 0} />} tone={toneOf(t?.realised_pnl_rs)} sub={`${t?.exits.length ?? 0} exits`} />
@@ -99,7 +107,7 @@ export function TodayPage() {
       ) : (
         <div className="grid shrink-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
           {(t?.slots ?? []).map((s) => (
-            <SlotCard key={s.slot} s={s} />
+            <SlotCard key={s.slot} s={s} catchUp={t?.catch_up} reload={reload} />
           ))}
         </div>
       )}

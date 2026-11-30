@@ -333,6 +333,44 @@ def get_ltp(tickers: Iterable[str]) -> Dict[str, float]:
     return out
 
 
+def fresh_quotes(tickers: Iterable[str]) -> Dict[str, dict]:
+    """Uncached {ticker: {lp, open, prev_close, tt}} for the exit watcher (ignores FYERS_QUOTE_TTL_SEC).
+
+    Raises DataUnavailable. A sticky failure from an earlier call is cleared first so a
+    fresh login is picked up by a long-running process; a failed call re-arms it.
+    """
+    global _fail_reason
+    _fail_reason = None
+    by_sym: Dict[str, List[str]] = {}
+    for t in tickers:
+        fs = fyers_symbol(t)
+        if fs:
+            by_sym.setdefault(fs, []).append(t)
+    syms = list(by_sym)
+    out: Dict[str, dict] = {}
+    for i in range(0, len(syms), 50):
+        resp = _call("quotes", {"symbols": ",".join(syms[i:i + 50])})
+        _store_quotes(resp)
+        for item in resp.get("d", []) or []:
+            v = item.get("v") or {}
+            sym = item.get("n") or v.get("symbol")
+            if item.get("s") == "ok" and sym in by_sym and v.get("lp"):
+                q = {"lp": float(v["lp"]), "open": v.get("open_price"),
+                     "prev_close": v.get("prev_close_price"), "tt": v.get("tt")}
+                for t in by_sym[sym]:
+                    out[t] = q
+    _logged_once.clear()
+    if os.path.exists(_STATUS_FILE):
+        try:
+            with open(_STATUS_FILE, encoding="utf-8") as f:
+                failed = json.load(f).get("ok") is False
+        except (OSError, ValueError):
+            failed = False
+        if failed:
+            _write_status(True)
+    return out
+
+
 def _today_bar(fsym: str) -> Optional[Tuple[date, float, float, float, float, float]]:
     now = datetime.now(IST)
     if now.weekday() >= 5 or (now.hour, now.minute) < (9, 15):

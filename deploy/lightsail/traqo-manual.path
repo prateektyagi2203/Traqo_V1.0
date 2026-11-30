@@ -1,0 +1,9 @@
+[Unit]
+Description=Traqo manual slot request (PWA "Run missed slot")
+
+[Path]
+PathExists=/opt/traqo/paper_trades/manual_slot.request
+Unit=traqo-manual.service
+
+[Install]
+WantedBy=multi-user.target

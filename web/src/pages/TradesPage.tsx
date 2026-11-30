@@ -55,7 +55,7 @@ function TradeSheet({ t, onClose, onSaved }: { t: Trade; onClose: () => void; on
       <KV k="Sector" v={t.sector ?? '—'} />
       <KV k="Entry" v={`${num(t.entry_price)} · ${istDate(t.entry_date)}${t.entry_scan_time ? ` ${t.entry_scan_time}` : ''}`} />
       <KV k="Target / Stop" v={`${num(t.target_price)} / ${num(t.sl_price)}`} />
-      <KV k="Exit" v={t.exit_price ? `${num(t.exit_price)} · ${istDate(t.exit_date)} · ${humanize(t.exit_reason)}` : 'open'} />
+      <KV k="Exit" v={t.exit_price ? `${num(t.exit_price)} · ${istDate(t.exit_date)}${t.exit_time ? ` ${t.exit_time.slice(0, 5)}` : ''} · ${humanize(t.exit_reason)}` : 'open'} />
       <KV k="Qty · value" v={`${t.quantity ?? '—'} · ${inr(t.position_value_used)}`} />
       <KV k="Gross %" v={pct(t.gross_return_pct)} />
       <KV k="Charges" v={t.charges_rs !== undefined ? `${inr(t.charges_rs, 2)} (${num(t.cost_pct, 3)}%)` : '—'} />

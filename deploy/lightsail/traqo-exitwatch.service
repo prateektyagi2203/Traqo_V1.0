@@ -1,0 +1,23 @@
+[Unit]
+Description=Traqo exit watch (60s SL/target price poller for open positions)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/opt/traqo
+Environment=TZ=Asia/Kolkata PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8
+EnvironmentFile=-/opt/traqo/.env
+# No flock: slots hold it for minutes. Safety comes from trade_closer.close_trade (close-once guard).
+ExecStart=/opt/traqo/.venv/bin/python exit_watch.py
+Restart=always
+RestartSec=5
+StandardOutput=append:/opt/traqo/paper_trades/scheduler.log
+StandardError=append:/opt/traqo/paper_trades/scheduler.log
+# Small and always on: keep it responsive next to the slot jobs and make the OOM killer pick them first.
+MemoryMax=250M
+Nice=5
+OOMScoreAdjust=-300
+
+[Install]
+WantedBy=multi-user.target

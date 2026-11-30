@@ -57,7 +57,7 @@ export interface Light {
   label: string
   detail: string
 }
-export type LightKey = 'server' | 'fyers' | 'kite' | 'bot' | 'kill_switch'
+export type LightKey = 'server' | 'fyers' | 'kite' | 'bot' | 'exit_watch' | 'kill_switch'
 export type Phase = 'WEEKEND' | 'HOLIDAY' | 'PRE_MARKET' | 'MARKET_OPEN' | 'CLOSED' | string
 export type Mode = 'PAPER' | 'LIVE'
 
@@ -91,6 +91,7 @@ export interface Trade {
   exit_price: number | null
   exit_date: string | null
   exit_reason: string | null
+  exit_time: string | null
   actual_return_pct: number | null
   entry_regime: string | null
   quantity: number | null
@@ -127,6 +128,14 @@ export interface PositionsView {
 }
 
 export type SlotState = 'done' | 'failed' | 'data_unavailable' | 'missed' | 'due' | 'pending' | 'off' | 'running'
+
+export interface CatchUp {
+  eligible: boolean
+  slot: string | null
+  kind: 'monitor' | 'scan' | null
+  running: boolean
+  reason: string | null
+}
 export interface SlotRow {
   slot: string
   kind: 'monitor' | 'scan'
@@ -151,6 +160,7 @@ export interface TodayView {
   realised_pnl_rs: number
   open_positions: number
   cutoff: string
+  catch_up: CatchUp | null
 }
 
 export type SignalStatus = 'taken' | 'waiting' | 'rejected' | 'blocked' | 'duplicate' | 'overflow_shadow' | 'order_failed'

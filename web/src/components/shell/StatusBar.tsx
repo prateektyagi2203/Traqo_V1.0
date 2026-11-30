@@ -23,6 +23,7 @@ export function lightWord(key: LightKey, s: LightState | undefined): string {
   if (!s) return '—'
   if (key === 'kill_switch') return s === 'error' ? 'TRIPPED' : 'ARMED'
   if (key === 'fyers' || key === 'kite') return s === 'ok' ? 'OK' : s === 'off' ? 'N/A' : 'LOGIN'
+  if (key === 'exit_watch') return { ok: 'LIVE', warn: 'WARN', error: 'DOWN', off: 'IDLE' }[s]
   return { ok: 'OK', warn: 'WARN', error: 'ALERT', off: 'IDLE' }[s]
 }
 
@@ -31,6 +32,7 @@ export const LIGHT_ORDER: Array<{ key: LightKey; short: string }> = [
   { key: 'fyers', short: 'FYERS' },
   { key: 'kite', short: 'KITE' },
   { key: 'bot', short: 'BOT' },
+  { key: 'exit_watch', short: 'EXITS' },
   { key: 'kill_switch', short: 'RISK' },
 ]
 

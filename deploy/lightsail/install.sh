@@ -16,7 +16,9 @@ mkdir -p paper_trades exports backups market_cache
 [ -f .env ] || { touch .env; }
 chmod 600 .env
 
-sudo cp $D/traqo-slot@.service $D/traqo-api.service $D/traqo-export.service $D/traqo-backup.service $D/traqo-weekly.service /etc/systemd/system/
+sudo cp $D/traqo-slot@.service $D/traqo-api.service $D/traqo-export.service $D/traqo-backup.service $D/traqo-weekly.service \
+  $D/traqo-manual.service $D/traqo-manual.path $D/traqo-exitwatch.service /etc/systemd/system/
+chmod +x $D/manual-slot.sh
 
 # One timer per slot; times are IST regardless of the host clock (UTC).
 timer() {  # name unit "OnCalendar" description
@@ -40,7 +42,7 @@ timer traqo-export traqo-export.service "Mon..Fri 17:45:00 Asia/Kolkata" "Traqo 
 timer traqo-backup traqo-backup.service "Mon..Fri 18:00:00 Asia/Kolkata" "Traqo DB backup 18:00 IST"
 timer traqo-weekly traqo-weekly.service "Fri 18:30:00 Asia/Kolkata" "Traqo weekly report Fri 18:30 IST"
 sudo systemctl daemon-reload
-sudo systemctl enable --now traqo-api.service traqo-export.timer traqo-backup.timer traqo-weekly.timer \
+sudo systemctl enable --now traqo-api.service traqo-exitwatch.service traqo-manual.path traqo-export.timer traqo-backup.timer traqo-weekly.timer \
   $(for s in 09:20 12:45 13:45 14:45 15:10; do echo "traqo-slot-${s/:/}.timer"; done)
-sudo systemctl restart traqo-api.service
+sudo systemctl restart traqo-api.service traqo-exitwatch.service
 systemctl list-timers 'traqo-*' --no-pager

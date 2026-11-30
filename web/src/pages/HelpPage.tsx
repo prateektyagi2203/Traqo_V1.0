@@ -78,6 +78,11 @@ export function HelpPage() {
               <b>Bot</b> — green when the latest scheduled slot ran; red when a slot failed or was missed.
             </li>
             <li>
+              <b>Exits</b> — green (LIVE) while the 60-second exit watcher is running. It checks the price of every open position each minute and
+              sells at that price the moment the stop-loss or target is hit. Red means it stopped or the price feed failed — positions are then only
+              checked at the scheduled runs.
+            </li>
+            <li>
               <b>Kill-switch</b> — red when entries are blocked: rolling profit factor below {s?.kill_switch.min_pf ?? '—'} over the last{' '}
               {s?.kill_switch.rolling_n ?? '—'} trades, drawdown beyond {s?.kill_switch.max_dd_pct ?? '—'}%, or a manual stop.
             </li>
