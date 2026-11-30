@@ -43,6 +43,7 @@ import broker_bridge  # noqa: E402
 import exit_watch  # noqa: E402
 import market_data as md  # noqa: E402
 import production_profile as prod  # noqa: E402
+import session_control  # noqa: E402
 import trade_closer  # noqa: E402
 import traqo_export  # noqa: E402
 import traqo_notify  # noqa: E402
@@ -250,6 +251,16 @@ def slot_runs_for(conn, d: str) -> Dict[str, List[dict]]:
     return out
 
 
+def apply_session_stop(state: str, slot: str, day: date, stop_rec: Optional[dict]) -> str:
+    """Slots at/after the moment the session was stopped never ran on purpose: show 'stopped', not 'missed'."""
+    if not stop_rec or state not in ("missed", "due", "pending"):
+        return state
+    at = _parse_local(stop_rec.get("stopped_at"))
+    if at is None or day.isoformat() != stop_rec.get("date"):
+        return state
+    return "stopped" if _slot_dt(day, slot) >= at.astimezone(IST) else state
+
+
 def slot_state(runs: List[dict], slot: str, day: date, now: datetime) -> str:
     """done | failed | data_unavailable | missed | due | pending | off"""
     if runs:
@@ -293,15 +304,19 @@ def _engine_busy() -> bool:
     return False
 
 
-def catch_up_status(conn, now: datetime) -> dict:
+def catch_up_status(conn, now: datetime, include_due: bool = False) -> dict:
     """Whether the 'run missed slot' button is active, and which slot it would run.
 
     Active only when the latest slot whose time has passed is missed/failed/data_unavailable. Budgets are
-    cumulative and later slots re-run the monitor, so running that latest slot also covers earlier misses."""
+    cumulative and later slots re-run the monitor, so running that latest slot also covers earlier misses.
+    include_due also accepts a 'due' slot more than a minute old (cron fired while the session was stopped)."""
     out = {"eligible": False, "slot": None, "kind": None, "running": False, "reason": None}
     today = now.date()
     if not is_trading_day(today):
         out["reason"] = "Not a trading day"
+        return out
+    if session_control.is_stopped(now):
+        out["reason"] = "Session stopped — press Start session to resume"
         return out
     hm = now.strftime("%H:%M")
     runs = slot_runs_for(conn, today.isoformat())
@@ -311,7 +326,8 @@ def catch_up_status(conn, now: datetime) -> dict:
         return out
     slot = started[-1]
     state = slot_state(runs.get(slot, []), slot, today, now)
-    if state not in CATCH_UP_STATES:
+    stale_due = include_due and state == "due" and (now - _slot_dt(today, slot)).total_seconds() >= 60
+    if state not in CATCH_UP_STATES and not stale_due:
         out["reason"] = {"done": "Automatic runs are on schedule",
                          "due": f"Automatic {slot} run is due and starting"}.get(state, f"Slot {slot} is {state}")
         return out
@@ -388,7 +404,7 @@ def slot_clock(conn, now: datetime, busy: bool = False, marker: Optional[dict] =
     nxt = _next_slot_after(now)
     out = {"mode": "idle", "slot": None, "kind": None, "server_epoch": now.timestamp(), "next": nxt,
            "target_epoch": None, "seconds_left": None, "elapsed_seconds": None, "run_seconds": None,
-           "state": None, "qualifying": None, "entered": None, "starting": False,
+           "state": None, "qualifying": None, "entered": None, "starting": False, "stopped_at": None,
            "window_minutes": CLOCK_WINDOW_SEC // 60}
     if not is_trading_day(today):
         out["mode"] = "off"
@@ -404,6 +420,10 @@ def slot_clock(conn, now: datetime, busy: bool = False, marker: Optional[dict] =
         started_epoch = (marker or {}).get("epoch")
         out.update(mode="running", slot=slot, kind=_slot_kind(slot) if slot else None,
                    elapsed_seconds=max(0, int(now.timestamp() - float(started_epoch))) if started_epoch else None)
+        return out
+    stop_rec = session_control.read(now)
+    if stop_rec:
+        out.update(mode="stopped", stopped_at=stop_rec.get("stopped_at"))
         return out
     if started and states[started[-1]] == "due":
         slot = started[-1]
@@ -508,10 +528,14 @@ def api_status(_req) -> dict:
 
     with ro_conn() as conn:
         runs = slot_runs_for(conn, today.isoformat())
-        states = {s: slot_state(runs.get(s, []), s, today, now) for s in SCHEDULE_SLOTS}
+        stop_rec = session_control.read(now)
+        states = {s: apply_session_stop(slot_state(runs.get(s, []), s, today, now), s, today, stop_rec)
+                  for s in SCHEDULE_SLOTS}
         bad = {s: st for s, st in states.items() if st in ("failed", "missed", "data_unavailable")}
         if not is_trading_day(today):
             bot = {"state": "off", "detail": "no market today"}
+        elif stop_rec:
+            bot = {"state": "off", "detail": "session stopped — bot is off until you start it or tomorrow 09:20"}
         elif bad:
             bot = {"state": "error", "detail": ", ".join(f"{s} {st}" for s, st in bad.items())}
         else:
@@ -526,7 +550,11 @@ def api_status(_req) -> dict:
         ew = exit_watch.health(now)
         n_open = conn.execute("SELECT COUNT(*) FROM trades WHERE status='OPEN'").fetchone()[0] \
             if table_exists(conn, "trades") else 0
-        if ew["state"] in ("stale", "error") and n_open == 0:
+        if stop_rec:
+            lights["exit_watch"] = {"state": "off", "label": "Exit watch",
+                                    "detail": f"session stopped — {n_open} open position(s) NOT monitored"
+                                    if n_open else "session stopped"}
+        elif ew["state"] in ("stale", "error") and n_open == 0:
             lights["exit_watch"] = {"state": "off", "label": "Exit watch", "detail": "no open positions"}
         else:
             lights["exit_watch"] = {"state": "error" if ew["state"] in ("stale", "error") else ew["state"],
@@ -544,6 +572,8 @@ def api_status(_req) -> dict:
     return {"server_time": now.isoformat(timespec="seconds"), "phase": market_phase(now),
             "mode": EXECUTION_MODE, "version": VERSION, "trading_day": is_trading_day(today),
             "next_slot": nxt, "lights": lights, "catch_up": catch_up,
+            "session": {"stopped": bool(stop_rec), "stopped_at": (stop_rec or {}).get("stopped_at"),
+                        "open_positions": n_open},
             "all_ok": all(l["state"] in ("ok", "off") for l in lights.values())}
 
 
@@ -572,6 +602,7 @@ def api_today(req) -> dict:
             busy = _engine_busy()
             clock = slot_clock(conn, now, busy, read_slot_marker(now.timestamp()) if busy else None)
     slots = []
+    stop_rec = session_control.read(now) if day == now.date() else None
     for s in SCHEDULE_SLOTS:
         rs = runs.get(s, [])
         detail = None
@@ -584,7 +615,7 @@ def api_today(req) -> dict:
             "slot": s, "kind": "monitor" if s == PROD_MONITOR_TIME else ("final" if s == PROD_FINAL_SLOT else "scan"),
             "budget": PROD_SCAN_SLOTS.get(s, 0),
             "core_only": s < PROD_CORE_ONLY_BEFORE and s in PROD_SCAN_SLOTS and not prod.uncapped_entries(),
-            "state": slot_state(rs, s, day, now),
+            "state": apply_session_stop(slot_state(rs, s, day, now), s, day, stop_rec),
             "runs": [{k: r[k] for k in ("started_at", "finished_at", "status")} for r in rs],
             "signals": dict(sig_counts.get(s, {})),
             "entered": sum(1 for e in entries if e.get("entry_scan_time") == s),
@@ -952,6 +983,17 @@ def api_manual_exit(req, trade_id: str) -> dict:
     return {"ok": True, "trade_id": t["id"], "exit_price": px, "return_pct": ret, "status": status}
 
 
+def _queue_manual_slot(slot: str) -> bool:
+    """Drop the request file that the systemd path unit turns into a slot run. False if one is already queued."""
+    try:
+        fd = os.open(MANUAL_REQUEST_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w") as f:
+        f.write(slot)
+    return True
+
+
 def api_run_missed(req) -> tuple:
     body = req.json()
     _require_reauth(req, body, "run a missed slot")
@@ -961,14 +1003,48 @@ def api_run_missed(req) -> tuple:
         raise ApiError(409, info["reason"] or "Nothing to catch up")
     if body.get("slot") and body["slot"] != info["slot"]:
         raise ApiError(409, f"State changed: the slot to run is now {info['slot']} — refresh and retry")
-    try:
-        fd = os.open(MANUAL_REQUEST_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
-    except FileExistsError:
+    if not _queue_manual_slot(info["slot"]):
         raise ApiError(409, "A manual run is already queued")
-    with os.fdopen(fd, "w") as f:
-        f.write(info["slot"])
     log.warning(f"manual catch-up requested for slot {info['slot']} by device {req.device_id}")
     return 202, {"ok": True, "slot": info["slot"], "kind": info["kind"]}, {}
+
+
+def api_session_stop(req) -> dict:
+    """Bot off for the rest of today (IST): slots skip, exit watch idles. Auto-resumes the next day."""
+    now = now_ist()
+    if session_control.is_stopped(now):
+        return {"stopped": True, "already": True, "stopped_at": session_control.read(now).get("stopped_at")}
+    rec = session_control.stop(by=req.device_id or "", now=now)
+    with ro_conn() as conn:
+        n_open = conn.execute("SELECT COUNT(*) FROM trades WHERE status='OPEN'").fetchone()[0] \
+            if table_exists(conn, "trades") else 0
+    log.warning(f"session STOPPED by device {req.device_id} ({n_open} open positions)")
+    traqo_notify.notify("kill_switch", "⏹ Session stopped (manual)",
+                        f"Bot is off until you start it or tomorrow 09:20 · {n_open} open position(s) not monitored",
+                        "/dashboard")
+    return {"stopped": True, "already": False, "stopped_at": rec["stopped_at"], "open_positions": n_open}
+
+
+def api_session_start(req) -> dict:
+    """Resume the session and queue the latest due slot (same path as the 'Run missed scan' button)."""
+    body = req.json()
+    _require_reauth(req, body, "start the session")
+    now = now_ist()
+    was_stopped = session_control.is_stopped(now)
+    session_control.clear()
+    if not was_stopped:
+        return {"started": True, "was_stopped": False, "catch_up": None}
+    with ro_conn() as conn:
+        info = catch_up_status(conn, now, include_due=True)
+    queued = info["eligible"] and _queue_manual_slot(info["slot"])
+    log.warning(f"session STARTED by device {req.device_id}; catch-up slot={info['slot']} queued={queued}")
+    traqo_notify.notify("kill_switch", "▶ Session started (manual)",
+                        "Bot is on again" + (f" · running the {info['slot']} slot now" if queued else ""),
+                        "/dashboard")
+    return {"started": True, "was_stopped": True,
+            "catch_up": {"queued": bool(queued), "slot": info["slot"] if queued else None,
+                         "kind": info["kind"] if queued else None,
+                         "reason": None if queued else (info["reason"] or "A run is already queued")}}
 
 
 def api_kill_switch(req) -> dict:
@@ -1205,6 +1281,8 @@ ROUTES: List[Tuple[str, "re.Pattern", Callable, bool]] = [(m, re.compile(f"^{p}$
     ("GET", "/api/settings", api_settings, True),
     ("POST", "/api/kill-switch", api_kill_switch, True),
     ("POST", "/api/run-missed", api_run_missed, True),
+    ("POST", "/api/session-stop", api_session_stop, True),
+    ("POST", "/api/session-start", api_session_start, True),
     ("GET", "/api/export.xlsx", api_export, True),
     ("GET", "/api/push/config", api_push_config, True),
     ("POST", "/api/push/subscribe", api_push_subscribe, True),

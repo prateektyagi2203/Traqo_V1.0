@@ -70,6 +70,13 @@ export interface StatusView {
   next_slot: string | null
   lights: Record<LightKey, Light & Record<string, unknown>>
   all_ok: boolean
+  session?: { stopped: boolean; stopped_at: string | null; open_positions: number }
+}
+
+export interface SessionStartResult {
+  started: boolean
+  was_stopped: boolean
+  catch_up: { queued: boolean; slot: string | null; kind: string | null; reason: string | null } | null
 }
 
 export interface Trade {
@@ -128,7 +135,7 @@ export interface PositionsView {
   capital: number
 }
 
-export type SlotState = 'done' | 'failed' | 'data_unavailable' | 'missed' | 'due' | 'pending' | 'off' | 'running'
+export type SlotState = 'done' | 'failed' | 'data_unavailable' | 'missed' | 'due' | 'pending' | 'off' | 'running' | 'stopped'
 
 export interface CatchUp {
   eligible: boolean
@@ -150,7 +157,8 @@ export interface SlotRow {
 }
 
 export interface SlotClock {
-  mode: 'running' | 'problem' | 'countdown' | 'completed' | 'idle' | 'off'
+  mode: 'running' | 'problem' | 'countdown' | 'completed' |   'idle' | 'off' | 'stopped'
+    stopped_at?: string | null
   slot: string | null
   kind: 'monitor' | 'scan' | null
   server_epoch: number

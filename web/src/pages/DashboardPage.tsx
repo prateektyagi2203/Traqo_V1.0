@@ -2,6 +2,7 @@ import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YA
 
 import { Dot, LIGHT_ORDER, lightTone, lightWord } from '@/components/shell/StatusBar'
 import { RunMissedBar } from '@/components/shell/RunMissed'
+import { SessionBar } from '@/components/shell/SessionControl'
 import { SlotClockBanner } from '@/components/shell/SlotClockBanner'
 import { DataTable, type DataTableColumn } from '@/components/ui/data-table'
 import { Meter, Pnl, Stat, toneOf } from '@/components/ui/kit'
@@ -63,6 +64,7 @@ export function DashboardPage() {
   return (
     <Page title="Dashboard">
       {t?.trading_day ? <SlotClockBanner clock={t.slot_clock} reload={today.reload} /> : null}
+      <SessionBar reload={today.reload} />
       {t?.trading_day ? <RunMissedBar info={t.catch_up} reload={today.reload} /> : null}
       <div className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
         <Stat label="Net P&L (prod)" value={<Pnl value={s?.net_pnl_rs ?? 0} />} tone={toneOf(s?.net_pnl_rs)} sub={`${s?.trades ?? 0} closed · excl. manual exits`} />
@@ -129,7 +131,7 @@ export function DashboardPage() {
                 {!t.uncapped && <Meter value={t.used} max={t.cap} tone="info" />}
                 <div className="mt-3 flex flex-wrap gap-1.5">
                   {t.slots.map((sl) => (
-                    <Tag key={sl.slot} tone={sl.state === 'done' ? 'profit' : ['failed', 'missed', 'data_unavailable'].includes(sl.state) ? 'loss' : sl.state === 'due' ? 'warn' : 'muted'}>
+                    <Tag key={sl.slot} tone={sl.state === 'done' ? 'profit' : ['failed', 'missed', 'data_unavailable'].includes(sl.state) ? 'loss' : sl.state === 'due' || sl.state === 'stopped' ? 'warn' : 'muted'}>
                       {sl.slot} {sl.state.replace('_', ' ')}
                     </Tag>
                   ))}

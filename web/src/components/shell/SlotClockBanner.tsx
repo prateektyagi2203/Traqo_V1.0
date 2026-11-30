@@ -36,6 +36,9 @@ interface Shown {
 /** Everything is derived from the server's clock (server_epoch + time since receipt), so a wrong phone clock cannot skew it. */
 function derive(c: SlotClock, nowSec: number): Shown | null {
   if (c.mode === 'off') return null
+  if (c.mode === 'stopped') {
+    return { tone: 'bad', icon: CircleAlert, text: 'Session stopped — bot is off until you press Start session (or tomorrow 09:20)' }
+  }
   const delta = nowSec - c.server_epoch
   const elapsed = (c.elapsed_seconds ?? 0) + delta
 

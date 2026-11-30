@@ -23,6 +23,15 @@ Usage:
     engine.monitor()       # Only check open positions
 """
 
+import sys as _sys
+
+if __name__ == "__main__" and _sys.argv[1:2] == ["slot"]:
+    # PWA "Stop session": exit before loading the engine so a stopped day costs almost no CPU.
+    import session_control as _session_control
+    if _session_control.is_stopped():
+        print("[SESSION] stopped from the PWA - slot skipped (resumes automatically next day)")
+        raise SystemExit(0)
+
 import os
 import json
 import sqlite3

@@ -18,9 +18,11 @@ const STATE_TONE: Record<SlotState, 'profit' | 'loss' | 'warn' | 'muted' | 'info
   running: 'info',
   pending: 'muted',
   off: 'muted',
+  stopped: 'warn',
 }
 
 const STATE_HELP: Partial<Record<SlotState, string>> = {
+  stopped: 'Session was stopped manually, so this slot did not run. Press Start session on the Dashboard to resume.',
   data_unavailable: 'FYERS data was unavailable, so the slot was skipped (fail-closed, no Yahoo fallback).',
   missed: 'The slot time passed without a run. Check the server cron and FYERS login.',
   failed: 'The run crashed. See Alerts → Engine log.',

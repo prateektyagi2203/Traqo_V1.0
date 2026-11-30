@@ -390,6 +390,10 @@ KILL_SWITCH_MIN_TRADES = 20                 # need this many trades before PF te
 KILL_SWITCH_MAX_DD_PCT = 10.0               # trip if equity drawdown on PROD_CAPITAL exceeds
 KILL_SWITCH_FILE = "paper_trades/KILL_SWITCH"  # create this file to stop entries manually
 
+# Session stop (PWA "Stop session"): no slots, no entries, no exit polling for the rest of that IST day.
+# Auto-resumes at the next day's first slot; the file's date decides, so a stale file is harmless.
+SESSION_STOP_FILE = "paper_trades/SESSION_STOPPED"
+
 # ============================================================
 # BROKERS — FYERS for market data, Zerodha (Kite) for execution
 # ============================================================

@@ -26,6 +26,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
 
+import session_control
 import trade_closer
 from production_profile import gap_exit_price
 from trading_config import (
@@ -270,7 +271,7 @@ def run_forever() -> None:
              f"every {EXIT_WATCH_INTERVAL_SEC}s db={db_path()}")
     while not _stop:
         now = datetime.now(IST)
-        if EXIT_WATCH_ENABLED and window_open(now):
+        if EXIT_WATCH_ENABLED and window_open(now) and not session_control.is_stopped(now):
             try:
                 hb = cycle(now)
                 if hb["closed"] or not hb["fetch_ok"]:
